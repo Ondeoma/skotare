@@ -55,7 +55,7 @@ Scala 3（http4s・doobie・PostgreSQL）、画面は Scala.js + [Scalactive](ht
 
 ## 開発
 
-必要なもの: JDK 21、sbt、Node.js、Docker。
+必要なもの: JDK 25、sbt、Node.js、Docker。
 
 ```bash
 docker compose -f docker-compose.dev.yml up -d --wait   # PostgreSQL（:54389。テスト用の DB skotare_test も作る）
