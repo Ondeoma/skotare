@@ -1,7 +1,7 @@
 // Service Worker（PWA）: 画面のファイルのキャッシュ（オフラインでも開ける）と、プッシュ通知の表示.
 // API（/api など）はキャッシュしない. 画面を更新したら CACHE の版を上げなくてよい（/assets はファイル名に版が入る. index.html は毎回取りに行く）.
 const CACHE = 'app-v1'
-const SHELL = ['/', '/manifest.webmanifest', '/favicon.svg', '/icon-192.png']
+const SHELL = ['/', '/favicon.svg', '/icon-192.png']
 const SKIP = ['/api/', '/auth/', '/mcp', '/healthz']
 
 self.addEventListener('install', (e) => {
@@ -17,6 +17,8 @@ self.addEventListener('fetch', (e) => {
   if (req.method !== 'GET') return
   const url = new URL(req.url)
   if (url.origin !== self.location.origin || SKIP.some((p) => url.pathname.startsWith(p))) return
+  // manifest はログイン中の人の表示名で変わる（サーバーが作る）ので覚えない
+  if (url.pathname === '/manifest.webmanifest') return
   // 画面の移動: まずネットワーク. つながらなければ覚えている画面（SPA なのでどのパスでも index.html）
   if (req.mode === 'navigate') {
     e.respondWith(fetch(req).then((r) => {

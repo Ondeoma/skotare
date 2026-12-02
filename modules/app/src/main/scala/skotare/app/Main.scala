@@ -95,7 +95,7 @@ object Main extends IOApp.Simple {
         )
         _ <- purgeLoop(users).background
         _ <- worker.run.background
-        web <- Resource.eval(cfg.staticDir.traverse(spa))
+        web <- Resource.eval(cfg.staticDir.traverse(spa(_, sess.appNames)))
         routes = new MonitorRoutes(
           monitors,
           notifiers,
@@ -208,14 +208,15 @@ object Main extends IOApp.Simple {
   }
 
   /** ビルド済みの画面の配信（画面の CSP を付ける）. 存在しないパスは index.html（SPA）. */
-  private def spa(dir: String): IO[HttpRoutes[IO]] =
+  private def spa(dir: String, names: Request[IO] => IO[Map[String, String]]): IO[HttpRoutes[IO]] =
     Spa.indexHtml(dir).map { indexHtml =>
       val csp = spaCsp(indexHtml)
       Spa.routes(
         dir,
         Spa.firstSegment("api", "auth", "mcp", "oauth", "healthz"),
         notFound = Errors.respond(ErrorCode.IndexHtmlMissing),
-        finish = (_, r) => r.putHeaders("Content-Security-Policy" -> csp)
+        finish = (_, r) => r.putHeaders("Content-Security-Policy" -> csp),
+        appNames = names
       )
     }
 }
