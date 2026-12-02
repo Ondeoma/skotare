@@ -199,7 +199,7 @@ object Main extends IOApp.Simple {
       ("script-src 'self'" :: inline ++ rum.toList).mkString(" "),
       "style-src 'self' 'unsafe-inline'",
       s"img-src 'self' data: blob: https:$idpImg",
-      ("connect-src 'self'" :: rum.toList).mkString(" "),
+      ("connect-src 'self'" :: rum.toList ++ sbirds.http.SecurityHeaders.ssoOrigin.toList).mkString(" "),
       "object-src 'none'",
       "base-uri 'self'",
       "frame-ancestors 'none'",

@@ -74,6 +74,7 @@ def navClass(p: String) = Router.href.mapC { h =>
       <div v-if="s.menu" class="menu" @click="s.menu := false">
         <div class="who"><b>{{ userName }}</b><span class="muted small">{{ userEmail }}</span></div>
         <RouterLink to="/settings">設定</RouterLink>
+        <AccountSwitcher />
         <a href="#" @click.prevent="logout()">ログアウト</a>
       </div>
     </div>
