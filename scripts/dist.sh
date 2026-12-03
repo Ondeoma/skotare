@@ -5,7 +5,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 . scripts/lib.sh
-(cd frontend && { [ -d node_modules ] || npm ci; } && npm run build)
+# node_modules がないか、package-lock.json が入れたときより新しい（依存を足した・取り込んだ）ときは入れ直す.
+# npm は入れた内容を node_modules/.package-lock.json に書くので、その更新日時と比べる
+(cd frontend && {
+  if [ ! -f node_modules/.package-lock.json ] || [ package-lock.json -nt node_modules/.package-lock.json ]; then npm ci; fi
+} && npm run build)
 rm -rf dist && mkdir -p dist/lib
 CP=$(sbt -Dsbt.supershell=false -error "export app/Runtime/fullClasspath" | tail -1)
 IFS=':' read -ra ENTRIES <<< "$CP"
