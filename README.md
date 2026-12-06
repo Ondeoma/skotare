@@ -117,7 +117,7 @@ DB はすべての拠点から届く場所に置き、冗長にします（DB �
 | `PROBE_ALLOW_INTERNAL` | 監視してよい内部のアドレス（ホスト名・IP アドレス・CIDR をカンマか空白で区切る。例 `10.1.0.0/16,intra.example.internal`）。既定は空で、内部のアドレス（ループバック・プライベート・リンクローカル〈クラウドのメタデータ〉など）は監視できない。ホスト名は完全一致で、名前を引いた結果は確かめない |
 | `NOTIFY_ALLOW_INTERNAL` | 通知（Webhook・stui の受信 Webhook・skereru の URL）を送ってよい内部のアドレス（書き方は `PROBE_ALLOW_INTERNAL` と同じ）。既定は空。`STUI_URL`・`STUI_INTERNAL_URL` のホストは書かなくても許す |
 | `APP_SECRET` | 通知先の秘密の値（stui の Webhook の URL・skereru の APIキー）を暗号化する鍵（16文字以上。全ノードで同じ値にする。通知先を使うときは必須） |
-| `STUI_URL`・`STUI_CLIENT_ID`・`STUI_CLIENT_SECRET` | stui との連携（通知先に stui のチャンネルを選ぶ）。stui の `OAUTH_CLIENTS` に skotare を登録し（`redirectUri` は `{PUBLIC_URL}/api/integrations/stui/callback`、`scopes` は `["read","write"]`）、その id・secret を入れる。`STUI_INTERNAL_URL` はサーバーから呼ぶ URL（省くと `STUI_URL`） |
+| `STUI_URL`・`STUI_CLIENT_ID`・`STUI_CLIENT_SECRET`・`STUI_INTERNAL_URL` | stui との連携（通知先に stui のチャンネルを選ぶ）。stui の `OAUTH_CLIENTS` に skotare を登録し（`redirectUri` は `{PUBLIC_URL}/api/integrations/stui/callback`、`scopes` は `["read","write"]`）、その id・secret を入れる。`STUI_INTERNAL_URL` はサーバーから呼ぶ URL（省くと `STUI_URL`）。`STUI_INTERNAL_URL` はサーバーから stui を呼ぶ内側の URL（省くと `STUI_URL`） |
 | `OAUTH_CLIENTS` | skotare を利用者の権限で使うサービス（OAuth のクライアント）。`[{"id":"skakapo","secret":"…（16文字以上）","redirectUri":"https://…/api/connections/callback","name":"skakapo","scopes":["read","write"]}]`（`scopes` を省くと `read` だけ） |
 | `RATE_LIMIT_AUTH` / `RATE_LIMIT_PUBLIC` | IP ごとの1分あたりの回数の上限。ログインと OAuth の認可の画面（`/auth/…`・`/oauth/authorize`、既定 20）と、OAuth のトークンの発行・失効（`/oauth/token`・`/oauth/revoke`）・ステータスページ（`/api/public/…`）（既定 120）。0 で制限しない |
 | `TRUSTED_PROXIES` | リバースプロキシの IP か CIDR（カンマ区切り）。そこから来た要求だけ `X-Forwarded-For` から利用者の IP を読む |
@@ -126,7 +126,7 @@ DB はすべての拠点から届く場所に置き、冗長にします（DB �
 | `LOG_FORMAT` / `LOG_LEVEL` | 標準出力のログの形（`text`（既定）・`json`）と水準（既定 `INFO`）。ログにはトレースの ID と操作したユーザーが付く |
 | `SKORIMAKO_RUM_TOKEN` / `SKORIMAKO_RUM_URL` / `SKORIMAKO_RUM_SAMPLE_RATE` | 画面のブラウザの観測（skorimako の RUM）。トークンは skorimako の管理の画面で登録したアプリのもの |
 | `VAPID_SUBJECT` | プッシュ通知（PWA）の連絡先（`mailto:…` か `https://…`。省略すると `PUBLIC_URL`）。VAPID の鍵は初回の起動で作って DB に保存する |
-| `DEV_LOGIN` | 開発用のログインを有効にする（OIDC を設定せず、`PUBLIC_URL` が localhost の場合のみ） |
+| `DEV_LOGIN` | `true` で開発用のログイン（名前だけ。OIDC を設定しないときだけ）。`PUBLIC_URL` が手元（`localhost`・`127.0.0.1`・`[::1]`・`*.localhost`）か、sweka のプレビュー（`DEPLOY_ENV=preview`）のときだけ使える（それ以外では起動しない） |
 
 **PING について**: OS の `ping` コマンドを使います。コンテナでは ICMP を送れるように、`NET_RAW` の権限を付けるか、
 カーネルの `net.ipv4.ping_group_range` で一般ユーザーの ICMP を許してください（`docker-compose.ha.yml` の例を参照）。
