@@ -21,9 +21,15 @@ run_sbt() {
   # 前のログは別名で残す（止めた古いプロセスの出力が新しいログに混ざらないように）
   [ -f "$2" ] && mv "$2" "$2.old"
   nohup sbt -batch -no-colors "$1" > "$2" 2>&1 &
+  local pid=$!
   for _ in $(seq 1 "$4"); do
     grep -qE "$3" "$2" && { echo "started"; return 0; }
-    grep -qE 'nonzero exit|\[error\]' "$2" && { tail -30 "$2"; return 1; }
+    # 失敗: sbt が終わった、または sbt の失敗の行（「[error] (app / Compile / compileIncremental) Compilation failed」・
+    # 「[error] Total time: …」・「Nonzero exit code」）が出た. アプリの標準エラー出力も「[error]」付きで出るので、
+    # 「[error] WARNING: …」（JDK の警告など）のような行は失敗にしない
+    if ! kill -0 "$pid" 2>/dev/null || grep -qiE 'nonzero exit|^\[error\] (\(|Total time)' "$2"; then
+      tail -30 "$2"; return 1
+    fi
     sleep 1
   done
   echo "timeout"; return 1
