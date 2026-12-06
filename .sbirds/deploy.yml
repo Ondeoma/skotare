@@ -1,0 +1,10 @@
+# sweka（プレビュー・デプロイの窓口）に渡す、動かし方の記述. 書き方は sweka の docs/design.md の 2 章
+main: skotare.app.Main
+port: 8114
+health: /healthz
+static: true
+preview:
+  postgres: true
+  env:
+    DEV_LOGIN: "true"
+    APP_SECRET: "${random}"

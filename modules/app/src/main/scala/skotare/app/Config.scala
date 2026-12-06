@@ -25,7 +25,7 @@ object Config {
       dbUser <- required("DATABASE_USER")
       dbPass <- required("DATABASE_PASSWORD")
       pub <- required("PUBLIC_URL").map(_.stripSuffix("/"))
-      // 開発用のログインは名前だけでだれにでもなれるので、手元（localhost）で開くときだけ（sbirds.http.Env.devLogin）
+      // 開発用のログインは名前だけでだれにでもなれるので、手元（localhost）かプレビューで開くときだけ（sbirds.http.Env.devLogin）
       devLogin <- devLogin(pub)
       oidc <- (opt("OIDC_ISSUER"), opt("OIDC_CLIENT_ID"), opt("OIDC_CLIENT_SECRET")) match {
         // グループを絞らないと IdP のだれでもログインでき、監視を通して内部のネットワークを調べられる. 明示したときだけ許す
