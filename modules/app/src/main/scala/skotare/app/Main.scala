@@ -47,7 +47,7 @@ object Main extends IOApp.Simple {
   def run: IO[Unit] =
     for {
       cfg <- Config.load
-      n <- migrateWithRetry(cfg)
+      n <- Database.migrateWithRetry(cfg.db, notReady = ErrorCode.DatabaseNotReady)
       _ <- Log.println(s"[skotare] database migrated ($n migration(s) applied)")
       _ <- (for {
         _ <- Telemetry.resource("skotare", version, runtime)
@@ -93,7 +93,7 @@ object Main extends IOApp.Simple {
           announcer,
           WorkerConfig(cfg.node, cfg.api.publicUrl, version, cfg.concurrency, cfg.region, cfg.probePolicy)
         )
-        _ <- purgeLoop(users).background
+        _ <- purgeLoop(users, new JobLock(xa, cfg.node)).background
         _ <- worker.run.background
         web <- Resource.eval(cfg.staticDir.traverse(spa(_, sess.appNames)))
         routes = new MonitorRoutes(
@@ -129,15 +129,6 @@ object Main extends IOApp.Simple {
         )
       } yield ()).useForever
     } yield ()
-
-  /** DB が使えるまで待ってからマイグレーションする. */
-  private def migrateWithRetry(cfg: AppConfig, attempt: Int = 1): IO[Int] =
-    Database.migrate(cfg.db).handleErrorWith { e =>
-      if attempt >= 60 then IO.raiseError(e)
-      else
-        Log.report(ErrorCode.DatabaseNotReady, s"${e.getMessage.take(120)}; retry $attempt/60") *>
-          IO.sleep(2.seconds) *> migrateWithRetry(cfg, attempt + 1)
-    }
 
   /** DB から定期的に読むメトリクス（skorimako のダッシュボード・アラート用）. */
   private def gauges(xa: doobie.Transactor[IO]): Resource[IO, Unit] = {
@@ -179,9 +170,11 @@ object Main extends IOApp.Simple {
     ).sequence_
   }
 
-  /** 期限の切れたセッション・ログイン途中の状態を消す（1時間ごと）. */
-  private def purgeLoop(users: UserStore): IO[Unit] =
-    Periodic.run(1.minute, 1.hour, ErrorCode.SessionPurgeFailed)(IO.realTimeInstant.flatMap(users.purgeExpired)).void
+  /** 期限の切れたセッション・ログイン途中の状態を消す（1時間ごと. 複数台の構成では1ノードだけが動く）. */
+  private def purgeLoop(users: UserStore, lock: JobLock): IO[Unit] =
+    Periodic.run(1.minute, 1.hour, ErrorCode.SessionPurgeFailed)(lock.exclusive("purge", 50.minutes)(
+      IO.realTimeInstant.flatMap(users.purgeExpired).void
+    )).void
 
   // IdP が http（開発環境など）のときは、そのアイコンの画像も許す（https の画像はもとから許している）
   private val idpImg: String = sys.env.get("OIDC_ISSUER").flatMap(u => scala.util.Try(java.net.URI.create(u)).toOption)

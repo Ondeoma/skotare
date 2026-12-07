@@ -4,7 +4,6 @@ import sbirds.http.Env.*
 import sbirds.db.*
 import cats.effect.*
 import cats.syntax.all.*
-import com.comcast.ip4s.*
 import skotare.api.*
 import sbirds.auth.OidcConfig
 import sbirds.net.NetGuard
@@ -55,10 +54,7 @@ object Config {
       }
       // 拠点の名前（同じ拠点のノードは同じ名前にする. 例: tokyo・osaka・東京）
       // 待ち受けるアドレス（既定 0.0.0.0. 開発用のログインのときは 127.0.0.1）
-      bind <- opt("BIND_HOST").fold[Either[String, com.comcast.ip4s.Host]](Right(if devLogin then ipv4"127.0.0.1"
-      else ipv4"0.0.0.0"))(h =>
-        com.comcast.ip4s.Host.fromString(h).toRight("BIND_HOST は IP アドレスかホスト名で書いてください")
-      )
+      bind <- bindHost(devLogin)
       // OAUTH_CLIENTS: skotare を利用者の権限で使うサービス（scopes は省くと read だけ. 形は sbirds.oauth.OAuthClient.parse）
       clients <- sbirds.oauth.OAuthClient.fromEnv(
         sbirds.oauth.OAuthClient.Rules(duplicateError = Some("OAUTH_CLIENTS の id が重複しています"))
