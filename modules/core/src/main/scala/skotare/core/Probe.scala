@@ -36,12 +36,17 @@ object Probe {
   val MaxRegexBody = 64 * 1024
   val RegexBudget: FiniteDuration = 500.millis
 
+  /**
+   * basic は BASIC 認証の (ユーザー名, パスワード)（HTTP のときだけ使う）. 復号したパスワードを渡す
+   * （暗号化したまま保存しているので、復号は呼ぶ側で行う）.
+   */
   def run(kind: String,
           cfg: MonitorConfig,
           timeout: FiniteDuration,
-          policy: Policy = Policy.publicOnly): IO[ProbeResult] = {
+          policy: Policy = Policy.publicOnly,
+          basic: Option[(String, String)] = None): IO[ProbeResult] = {
     val io = kind match {
-      case Kind.Http => http(cfg, timeout, policy)
+      case Kind.Http => http(cfg, timeout, policy, basic)
       case Kind.Tcp => tcp(cfg.host, cfg.port, timeout, policy)
       case Kind.Dns => dns(cfg, timeout, policy)
       case Kind.Ping => ping(cfg.host, timeout, policy)
@@ -108,13 +113,32 @@ object Probe {
       to -> m
     }
 
-  /** 要求を送る. followRedirects なら、行き先を確かめながら MaxRedirects 回までたどる. */
+  /** オリジン（スキーム・ホスト・ポート）. ポートを省いたときは、スキームの既定のポートにする. */
+  def origin(uri: URI): Option[(String, String, Int)] =
+    (Option(uri.getScheme).map(_.toLowerCase), Option(uri.getHost).map(_.toLowerCase)) match {
+      case (Some(s), Some(h)) =>
+        Some((s, h, if uri.getPort >= 0 then uri.getPort else if s == "https" then 443 else 80))
+      case _ => None
+    }
+
+  /** BASIC 認証の Authorization ヘッダーの値（ユーザー名とパスワードは UTF-8. RFC 7617）. */
+  def basicHeader(user: String, password: String): String =
+    "Basic " + java.util.Base64.getEncoder.encodeToString(
+      s"$user:$password".getBytes(java.nio.charset.StandardCharsets.UTF_8)
+    )
+
+  /**
+   * 要求を送る. followRedirects なら、行き先を確かめながら MaxRedirects 回までたどる.
+   * auth は (送ってよいオリジン, Authorization の値). 認証の情報は、そのオリジンへの要求にだけ付ける
+   * （リダイレクトでほかのホストへ移ったら付けない. 相手に渡さないため）.
+   */
   private def send(c: MonitorConfig,
                    uri: URI,
                    method: String,
                    timeout: FiniteDuration,
                    policy: Policy,
-                   left: Int): IO[HttpResponse[InputStream]] =
+                   left: Int,
+                   auth: Option[((String, String, Int), String)]): IO[HttpResponse[InputStream]] =
     guard(uri, policy) *> IO.defer {
       val publisher =
         if c.body.isEmpty || method != c.method then HttpRequest.BodyPublishers.noBody()
@@ -122,21 +146,28 @@ object Probe {
       val b = HttpRequest.newBuilder(uri).timeout(JDuration.ofMillis(timeout.toMillis)).method(method, publisher)
         .header("User-Agent", UserAgent)
       c.headers.foreach(h => b.setHeader(h.name, h.value))
+      auth.filter((o, _) => origin(uri).contains(o)).foreach((_, v) => b.setHeader("Authorization", v))
       IO.fromCompletableFuture(IO(client.sendAsync(b.build(), HttpResponse.BodyHandlers.ofInputStream()))).flatMap {
         res =>
           (if c.followRedirects then redirect(uri, method, res) else None) match {
             case None => IO.pure(res)
             case Some((to, m)) =>
               IO(res.body().close()).voidError *>
-                (if left <= 0 then IO.raiseError(new TooManyRedirects) else send(c, to, m, timeout, policy, left - 1))
+                (if left <= 0 then IO.raiseError(new TooManyRedirects)
+                 else send(c, to, m, timeout, policy, left - 1, auth))
           }
       }
     }
 
-  def http(c: MonitorConfig, timeout: FiniteDuration, policy: Policy = Policy.publicOnly): IO[ProbeResult] =
+  def http(c: MonitorConfig,
+           timeout: FiniteDuration,
+           policy: Policy = Policy.publicOnly,
+           basic: Option[(String, String)] = None): IO[ProbeResult] =
     IO.defer {
       val start = System.nanoTime()
-      send(c, URI.create(c.url), c.method, timeout, policy, MaxRedirects).flatMap { res =>
+      val uri = URI.create(c.url)
+      val auth = basic.flatMap((u, p) => origin(uri).map(_ -> basicHeader(u, p)))
+      send(c, uri, c.method, timeout, policy, MaxRedirects, auth).flatMap { res =>
         // 本文は上限まで読む（大きな本文で記憶を使い切らない）
         // 本文の読み込みと照らし合わせ（正規表現を含む）は中断できるスレッドで行い、中断したら接続を閉じる
         // （少しずつしか返さない相手でも、時間切れのあとにスレッドと接続を残さない）. 本文を見ない設定なら読まずに閉じる

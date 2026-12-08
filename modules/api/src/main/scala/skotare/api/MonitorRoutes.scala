@@ -83,7 +83,7 @@ final class MonitorRoutes(monitors: MonitorStore,
   private def postMonitors(req: Request[IO]): IO[Response[IO]] =
     authed(req)(u =>
       body[MonitorReq](req)(r =>
-        valid(validMonitor(r))(m =>
+        valid(validMonitor(r).flatMap(withBasic(_, None)))(m =>
           changedMonitors(monitors.create(m, u.id)).flatTap(_ =>
             Metrics.count("skotare.monitors.created", "kind" -> m.kind)
           ).flatMap(Created(_))
@@ -94,14 +94,23 @@ final class MonitorRoutes(monitors: MonitorStore,
   private def postMonitorsTest(req: Request[IO]): IO[Response[IO]] =
     authed(req)(_ =>
       body[MonitorReq](req)(r =>
-        valid(validMonitor(r))(m =>
-          Telemetry.span("monitor.test", "monitor.kind" -> m.kind)(Probe.run(
-            m.kind,
-            m.config,
-            m.timeoutMs.millis,
-            probePolicy
-          ))
-            .flatMap(p => Ok(ProbeResultDto(p.ok, p.latencyMs, p.message)))
+        // 変える途中の監視を試すときは、id で今の設定を渡すと、保存したパスワードを使える（同じユーザー名・オリジンのときだけ）
+        param(
+          req,
+          "id"
+        ).flatMap(s => scala.util.Try(UUID.fromString(s)).toOption).flatTraverse(monitors.config).flatMap(cur =>
+          valid(validMonitor(r).flatMap(withBasic(_, cur)).flatMap(m =>
+            BasicAuth.credentials(box, m.config).map(m -> _)
+          ))((m, basic) =>
+            Telemetry.span("monitor.test", "monitor.kind" -> m.kind)(Probe.run(
+              m.kind,
+              m.config,
+              m.timeoutMs.millis,
+              probePolicy,
+              basic
+            ))
+              .flatMap(p => Ok(ProbeResultDto(p.ok, p.latencyMs, p.message)))
+          )
         )
       )
     )
@@ -112,14 +121,16 @@ final class MonitorRoutes(monitors: MonitorStore,
   private def putMonitor(req: Request[IO], id: UUID): IO[Response[IO]] =
     authed(req)(_ =>
       body[MonitorReq](req)(r =>
-        valid(validMonitor(r))(m =>
-          changedMonitors(monitors.update(
-            id,
-            m,
-            senders.publicUrl
-          )).flatTap(_.traverse_(_._2.traverse_(announcer.transition))).flatMap(_.fold(err(ErrorCode.MonitorNotFound))(
-            x => Ok(x._1)
-          ))
+        monitors.config(id).flatMap(cur =>
+          valid(validMonitor(r).flatMap(withBasic(_, cur)))(m =>
+            changedMonitors(monitors.update(
+              id,
+              m,
+              senders.publicUrl
+            )).flatTap(_.traverse_(_._2.traverse_(announcer.transition))).flatMap(_.fold(
+              err(ErrorCode.MonitorNotFound)
+            )(x => Ok(x._1)))
+          )
         )
       )
     )
@@ -229,6 +240,10 @@ final class MonitorRoutes(monitors: MonitorStore,
       _ <- if cfg.bodyRegex.isEmpty then Right(())
       else scala.util.Try(java.util.regex.Pattern.compile(cfg.bodyRegex)).toEither.left.map(_ => "本文の正規表現が正しくありません")
     } yield r.copy(name = name, config = cfg)
+
+  /** BASIC 認証のパスワードを保存する形にする（current は今の設定）. */
+  private def withBasic(r: MonitorReq, current: Option[MonitorConfig]): Either[String, MonitorReq] =
+    BasicAuth.prepare(box, r.kind, r.config, current).map(c => r.copy(config = c))
 
   private def httpUrl(s: String, what: String): Either[String, String] = {
     val t = s.trim

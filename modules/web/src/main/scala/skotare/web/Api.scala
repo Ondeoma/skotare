@@ -43,7 +43,10 @@ object Api extends sbirds.web.ApiBase {
     case None => post[MonitorDto]("/api/monitors", r.asJson)
     case Some(id) => put[MonitorDto](s"/api/monitors/$id", r.asJson)
   }
-  def testMonitor(r: MonitorReq): Future[ProbeResultDto] = post[ProbeResultDto]("/api/monitors/test", r.asJson)
+
+  /** id は変える途中の監視（保存した BASIC 認証のパスワードを使って試す）. */
+  def testMonitor(r: MonitorReq, id: Option[UUID] = None): Future[ProbeResultDto] =
+    post[ProbeResultDto]("/api/monitors/test" + id.fold("")(i => s"?id=$i"), r.asJson)
   def checkNow(id: UUID): Future[Unit] = post[Json](s"/api/monitors/$id/check").map(_ => ())
   def deleteMonitor(id: UUID): Future[Unit] = delete(s"/api/monitors/$id")
   def incidents(open: Boolean): Future[List[IncidentDto]] =

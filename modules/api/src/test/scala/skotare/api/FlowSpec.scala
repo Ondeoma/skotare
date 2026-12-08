@@ -59,8 +59,15 @@ class FlowSpec extends munit.CatsEffectSuite {
   private val healthy = new AtomicBoolean(true)
   private val target: HttpRoutes[IO] = {
     import org.http4s.dsl.io.*
-    HttpRoutes.of[IO] { case GET -> Root / "health" =>
-      if healthy.get then Ok("""{"status":"ok"}""") else ServiceUnavailable("maintenance")
+    HttpRoutes.of[IO] {
+      case GET -> Root / "health" =>
+        if healthy.get then Ok("""{"status":"ok"}""") else ServiceUnavailable("maintenance")
+      // BASIC 認証（ops・secret-pw）が合えば 200
+      case r @ GET -> Root / "private" =>
+        if r.headers.get[Authorization].exists(_.credentials ==
+            Credentials.Token(AuthScheme.Basic, BasicCredentials("ops", "secret-pw").token))
+        then Ok("ok")
+        else Unauthorized(`WWW-Authenticate`(Challenge("Basic", "skotare")))
     }
   }
 
@@ -196,7 +203,8 @@ class FlowSpec extends munit.CatsEffectSuite {
           nodes,
           senders,
           announcer,
-          WorkerConfig("node-a", apiCfg.publicUrl, "test", probePolicy = loopback)
+          WorkerConfig("node-a", apiCfg.publicUrl, "test", probePolicy = loopback),
+          box
         )
       val app = ApiRoutes(
         Some(oidc),
@@ -311,6 +319,65 @@ class FlowSpec extends munit.CatsEffectSuite {
         MonitorReq("x", "smtp", MonitorConfig())
       ).traverse(r => call(t, Method.POST, "/api/monitors", Some(r.asJson)).map(_.status))
       _ = assertEquals(bad.distinct, List(Status.BadRequest))
+    } yield ()
+  }
+
+  test("BASIC 認証: パスワードは暗号化して残して返さず、確認に使う. ホストを変えたら入れ直す") {
+    val e = fixture()
+    val url = e.targetUrl.replace("/health", "/private")
+    val req = httpMonitor("認証つき", url)
+    val withAuth = req.copy(config = req.config.copy(basicUser = "ops", basicPassword = "secret-pw"))
+    for {
+      t <- login("運用 担当", "ops@example.com")
+      // パスワードを入れずに作るのは拒む
+      noPw <- call(t, Method.POST, "/api/monitors", Some(req.copy(config = req.config.copy(basicUser = "ops")).asJson))
+      _ = assertEquals(noPw.status, Status.BadRequest)
+      res <- call(t, Method.POST, "/api/monitors", Some(withAuth.asJson))
+      raw <- res.bodyText.compile.string
+      _ = assert(res.status.isSuccess, raw)
+      _ = assert(!raw.contains("secret-pw"), raw)
+      m = io.circe.parser.decode[MonitorDto](raw).toOption.get
+      _ = assert(m.hasBasicPassword && m.config.basicUser == "ops" && m.config.basicSecret.isEmpty)
+      // DB には暗号化して残す
+      stored <- e.monitors.config(m.id)
+      _ = assert(stored.exists(c =>
+        c.basicSecret.nonEmpty && !c.basicSecret.contains("secret-pw") && c.basicPassword.isEmpty
+      ))
+      _ <- checkNow(m.id)
+      up <- call(t, Method.GET, s"/api/monitors/${m.id}").flatMap(json[MonitorDetailDto])
+      _ = assertEquals(up.monitor.status, MonStatus.Up, up.monitor.lastMessage)
+      // パスワードを入れずに変えても、今のものを使う. 保存した監視として試すときも使える
+      kept <- call(t, Method.PUT, s"/api/monitors/${m.id}", Some(up.monitor.toReq.copy(description = "変えた").asJson))
+        .flatMap(json[MonitorDto])
+      _ = assert(kept.hasBasicPassword)
+      tried <-
+        call(t, Method.POST, s"/api/monitors/test?id=${m.id}", Some(kept.toReq.asJson)).flatMap(json[ProbeResultDto])
+      _ = assert(tried.ok, tried.message)
+      // id を付けずに試すと、パスワードがないので拒む
+      noId <- call(t, Method.POST, "/api/monitors/test", Some(kept.toReq.asJson))
+      _ = assertEquals(noId.status, Status.BadRequest)
+      // ホストを変えたら、パスワードも入れ直す（保存したパスワードをほかのホストへ送らせない）
+      moved = kept.toReq.copy(config = kept.config.copy(url = url.replace("127.0.0.1", "localhost")))
+      again <- call(t, Method.PUT, s"/api/monitors/${m.id}", Some(moved.asJson))
+      _ = assertEquals(again.status, Status.BadRequest)
+      // 画面から送られた basicSecret は使わない
+      forged <- call(
+        t,
+        Method.POST,
+        "/api/monitors",
+        Some(req.copy(config = req.config.copy(basicUser = "ops", basicSecret = stored.get.basicSecret)).asJson)
+      )
+      _ = assertEquals(forged.status, Status.BadRequest)
+      // ユーザー名を消せば、認証しない
+      off <- call(
+        t,
+        Method.PUT,
+        s"/api/monitors/${m.id}",
+        Some(kept.toReq.copy(config = kept.config.copy(basicUser = "")).asJson)
+      ).flatMap(json[MonitorDto])
+      _ = assert(!off.hasBasicPassword)
+      _ <- e.monitors.config(m.id).map(c => assert(c.exists(_.basicSecret.isEmpty)))
+      _ <- call(t, Method.DELETE, s"/api/monitors/${m.id}")
     } yield ()
   }
 

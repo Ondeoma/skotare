@@ -104,7 +104,9 @@ final class McpRoutes(api: HttpRoutes[IO], sessions: SessionAuth, publicUrl: Str
     "port",
     "recordType",
     "dnsServer",
-    "expect"
+    "expect",
+    "basicUser",
+    "basicPassword"
   )
   private val reqKeys =
     List("name", "kind", "intervalSec", "timeoutMs", "retries", "enabled", "description", "canary", "confirmRegions")
@@ -128,6 +130,8 @@ final class McpRoutes(api: HttpRoutes[IO], sessions: SessionAuth, publicUrl: Str
     "recordType" -> oneOf("DNS: レコードの種類（既定 A）", MonitorCheck.RecordTypes*),
     "dnsServer" -> str("DNS: 問い合わせる DNS サーバー（省くとシステムの設定）"),
     "expect" -> str("DNS: 答えに含まれるべき値"),
+    "basicUser" -> str("HTTP: BASIC 認証のユーザー名（空で認証しない）"),
+    "basicPassword" -> str("HTTP: BASIC 認証のパスワード（変えるときは、ユーザー名と URL のホストが同じなら省ける）"),
     "intervalSec" -> int("確認の間隔（秒. 20〜86400. 既定 60）"),
     "timeoutMs" -> int("タイムアウト（ミリ秒. 500〜60000. 既定 10000）"),
     "retries" -> int("停止と判断するまでに続けて失敗してよい回数（0〜10. 既定 1）"),

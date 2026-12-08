@@ -1,6 +1,7 @@
 package skotare.core
 
 import cats.effect.*
+import cats.syntax.all.*
 import skotare.shared.*
 
 import java.time.Instant
@@ -133,6 +134,25 @@ class ProbeSpec extends munit.CatsEffectSuite {
       srv.createContext("/ok", x => reply(x, 200, None))
       srv.createContext("/to", x => reply(x, 302, Some(x.getRequestURI.getRawQuery.stripPrefix("u="))))
       srv.createContext("/loop", x => reply(x, 302, Some("/loop")))
+      // /auth は BASIC 認証（user・pässwörd）が合えば 200、なければ 401. /echo は受け取った Authorization を本文で返す
+      srv.createContext(
+        "/auth",
+        x =>
+          reply(
+            x,
+            if Option(x.getRequestHeaders.getFirst("Authorization")).contains(Probe.basicHeader("user", "pässwörd"))
+            then 200
+            else 401,
+            None
+          )
+      )
+      srv.createContext(
+        "/echo",
+        x => {
+          val body = Option(x.getRequestHeaders.getFirst("Authorization")).getOrElse("none").getBytes
+          x.sendResponseHeaders(200, body.length.toLong); x.getResponseBody.write(body); x.close()
+        }
+      )
       srv.start()
       srv
     })(s => IO.blocking(s.stop(0))).map(_.getAddress.getPort)
@@ -162,6 +182,39 @@ class ProbeSpec extends munit.CatsEffectSuite {
         _ = assert(!loop.ok && loop.message.contains("リダイレクトが多すぎます"), loop.message)
       } yield ()
     }
+  }
+
+  test("HTTP: BASIC 認証の情報を送る. リダイレクトでほかのオリジンへ移ったら送らない") {
+    (httpServer, httpServer).tupled.use { (port, other) =>
+      val base = s"http://127.0.0.1:$port"
+      val basic = Some("user" -> "pässwörd")
+      def run(c: MonitorConfig, b: Option[(String, String)] = basic) = Probe.run(Kind.Http, c, 3.seconds, loopback, b)
+      for {
+        ok <- run(MonitorConfig(url = s"$base/auth"))
+        _ = assert(ok.ok, ok.message)
+        none <- run(MonitorConfig(url = s"$base/auth"), None)
+        _ = assert(!none.ok && none.message.contains("401"), none.message)
+        wrong <- run(MonitorConfig(url = s"$base/auth"), Some("user" -> "x"))
+        _ = assert(!wrong.ok, wrong.message)
+        // 同じオリジンへのリダイレクトでは送る
+        same <- run(MonitorConfig(url = s"$base/to?u=/auth"))
+        _ = assert(same.ok, same.message)
+        // ほかのオリジン（ポートが違う）へのリダイレクトでは送らない
+        away <- run(MonitorConfig(url = s"$base/to?u=http://127.0.0.1:$other/echo", bodyContains = "none"))
+        _ = assert(away.ok, away.message)
+      } yield ()
+    }
+  }
+
+  test("BASIC 認証の入力の確かめ") {
+    val c = MonitorConfig(url = "https://example.com", basicUser = " user ", basicPassword = "pw")
+    assertEquals(MonitorCheck.validate(Kind.Http, c).map(x => x.basicUser -> x.basicPassword), Right("user" -> "pw"))
+    assert(MonitorCheck.validate(Kind.Http, c.copy(basicUser = "a:b")).isLeft)
+    assert(MonitorCheck.validate(Kind.Http, c.copy(basicPassword = "a\nb")).isLeft)
+    assert(MonitorCheck.validate(Kind.Http, c.copy(headers = List(KeyValue("authorization", "Bearer x")))).isLeft)
+    // ユーザー名が空なら、パスワードは捨てる
+    assertEquals(MonitorCheck.validate(Kind.Http, c.copy(basicUser = "")).map(_.basicPassword), Right(""))
+    assertEquals(Probe.basicHeader("Aladdin", "open sesame"), "Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==")
   }
 
   test("API の要求は、省いた項目を既定の値で読む") {

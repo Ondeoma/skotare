@@ -87,7 +87,7 @@ private final case class MonitorRow(id: UUID,
       id,
       name,
       kind,
-      cfg,
+      cfg.shown,
       cfg.target(kind),
       intervalSec,
       timeoutMs,
@@ -104,7 +104,8 @@ private final case class MonitorRow(id: UUID,
       recent.toList.map(_ == '1'),
       canary,
       confirmRegions,
-      regions
+      regions,
+      cfg.basicSecret.nonEmpty
     )
   }
 }
@@ -175,6 +176,10 @@ final class MonitorStore(xa: Transactor[IO]) extends TxStore(xa) {
   def find(id: UUID): IO[Option[MonitorDto]] = tx(findC(id))
 
   private def findC(id: UUID): ConnectionIO[Option[MonitorDto]] = listC(Some(List(id))).map(_.headOption)
+
+  /** 保存してある設定（暗号化したパスワードを含む. サーバーの中だけで使う）. */
+  def config(id: UUID): IO[Option[MonitorConfig]] =
+    tx(sql"select config from monitor where id = $id".query[Json].option).map(_.flatMap(_.as[MonitorConfig].toOption))
 
   def create(r: MonitorReq, by: UUID): IO[MonitorDto] = tx {
     val id = UUID.randomUUID()

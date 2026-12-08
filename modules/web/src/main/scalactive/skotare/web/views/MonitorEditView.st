@@ -17,7 +17,8 @@ case class State(name: RV[String] = RV(""), kind: RV[String] = RV(Kind.Http), de
                  bodyRegex: RV[String] = RV(""), followRedirects: RV[Boolean] = RV(true), certDays: RV[String] = RV("0"),
                  host: RV[String] = RV(""), port: RV[String] = RV("443"), recordType: RV[String] = RV("A"), dnsServer: RV[String] = RV(""),
                  expect: RV[String] = RV(""), test: RV[Option[ProbeResultDto]] = RV(None), testing: RV[Boolean] = RV(false),
-                 error: RV[String] = RV(""), advanced: RV[Boolean] = RV(false))
+                 error: RV[String] = RV(""), advanced: RV[Boolean] = RV(false),
+                 basicUser: RV[String] = RV(""), basicPassword: RV[String] = RV(""), hasBasic: RV[Boolean] = RV(false))
 
 def initState() = State()
 
@@ -35,6 +36,7 @@ def fill(s: State, m: MonitorDto): Unit = {
   s.expectStatus := c.expectStatus; s.bodyContains := c.bodyContains; s.bodyNotContains := c.bodyNotContains; s.bodyRegex := c.bodyRegex
   s.followRedirects := c.followRedirects; s.certDays := c.certExpiryDays.toString
   s.host := c.host; s.port := (if (c.port > 0) c.port.toString else "443"); s.recordType := c.recordType; s.dnsServer := c.dnsServer; s.expect := c.expect
+  s.basicUser := c.basicUser; s.basicPassword := ""; s.hasBasic := m.hasBasicPassword
   s.advanced := c.headers.nonEmpty || c.body.nonEmpty || c.bodyRegex.nonEmpty || c.bodyNotContains.nonEmpty || !c.followRedirects
 }
 
@@ -47,7 +49,7 @@ def headers(s: State): List[KeyValue] = s.headers.v.split('\n').toList.map(_.tri
 def req(s: State): MonitorReq = MonitorReq(s.name.v.trim, s.kind.v,
   MonitorConfig(s.url.v.trim, s.method.v, headers(s), s.body.v, s.expectStatus.v, s.bodyContains.v, s.bodyNotContains.v, s.bodyRegex.v,
     s.followRedirects.v, s.certDays.v.toIntOption.getOrElse(0), s.host.v.trim, s.port.v.toIntOption.getOrElse(0), s.recordType.v,
-    s.dnsServer.v.trim, s.expect.v.trim),
+    s.dnsServer.v.trim, s.expect.v.trim, s.basicUser.v.trim, s.basicPassword.v),
   s.interval.v.toIntOption.getOrElse(60), s.timeout.v.toIntOption.getOrElse(10000), s.retries.v.toIntOption.getOrElse(1), s.enabled.v, s.description.v,
   s.canary.v, s.confirm.v.toIntOption.getOrElse(0))
 
@@ -59,11 +61,11 @@ def withName(s: State): MonitorReq = {
 
 def check(s: State): Option[String] = MonitorCheck.validate(s.kind.v, req(s).config).left.toOption
 
-def runTest(s: State): Unit = check(s) match {
+def runTest(s: State, props: Props): Unit = check(s) match {
   case Some(e) => s.error := e
   case None =>
     s.error := ""; s.testing := true; s.test := None
-    Api.testMonitor(withName(s)).onComplete { r =>
+    Api.testMonitor(withName(s), props.monitorId).onComplete { r =>
       s.testing := false
       r match {
         case Success(t) => s.test := Some(t)
@@ -94,6 +96,7 @@ def hasBody(s: State) = s.method.mapC(m => m != "GET" && m != "HEAD")
 def testClass(t: ProbeResultDto): String = if (t.ok) "panel result ok" else "panel result ng"
 def testText(t: ProbeResultDto): String = (if (t.ok) "✓ 成功" else "✗ 失敗") + t.latencyMs.fold("")(ms => s"（${ms}ms）") + ": " + t.message
 def tests(s: State) = s.test.mapC(_.toList)
+def basicPlaceholder(s: State) = s.hasBasic.mapC(h => if (h) "保存済み（変えるときだけ入れる）" else "")
 def hostLabel(s: State) = s.kind.mapC(k => if (k == Kind.Dns) "引く名前（ドメイン）" else "ホスト名か IP アドレス")
 
 val intervals = List("20" -> "20秒", "30" -> "30秒", "60" -> "1分", "120" -> "2分", "300" -> "5分", "600" -> "10分", "1800" -> "30分", "3600" -> "1時間")
@@ -122,6 +125,10 @@ val confirms: List[(String, String)] = ConfirmRegions.choices.map((n, l) => n.to
           <label class="field grow"><span>本文に含まれるべき文字（任意）</span><input type="text" v-model="s.bodyContains" placeholder="ok"></label>
         </div>
         <label class="field"><span>証明書の期限の警告（残りの日数がこれを切ったら失敗. 0 で見ない）</span><input type="number" v-model="s.certDays" min="0" max="365"></label>
+        <div class="row">
+          <label class="field grow"><span>BASIC 認証のユーザー名（任意. 空なら認証しない）</span><input type="text" v-model="s.basicUser" maxlength="200" autocomplete="off"></label>
+          <label class="field grow"><span>BASIC 認証のパスワード</span><input type="password" v-model="s.basicPassword" maxlength="1000" autocomplete="new-password" :placeholder="basicPlaceholder(s)"></label>
+        </div>
         <p><a href="#" class="small" @click.prevent="s.advanced := !s.advanced.v">{{ if (s.advanced.v) "▾ 詳しい設定を閉じる" else "▸ 詳しい設定（ヘッダー・本文・正規表現・リダイレクト）" }}</a></p>
         <template v-if="s.advanced">
           <label class="field"><span>本文に含まれてはいけない文字</span><input type="text" v-model="s.bodyNotContains" placeholder="error"></label>
@@ -159,7 +166,7 @@ val confirms: List[(String, String)] = ConfirmRegions.choices.map((n, l) => n.to
       <div v-for="t in tests(s)" :class="testClass(t)">{{ testText(t) }}</div>
       <p v-if="s.error.mapC(_.nonEmpty)" class="error">{{ s.error }}</p>
       <div class="row actions">
-        <button type="button" @click="runTest(s)" :disabled="s.testing.v">{{ if (s.testing.v) "確かめています…" else "試す" }}</button>
+        <button type="button" @click="runTest(s, props)" :disabled="s.testing.v">{{ if (s.testing.v) "確かめています…" else "試す" }}</button>
         <span class="grow"></span>
         <button type="submit" class="primary">保存</button>
       </div>

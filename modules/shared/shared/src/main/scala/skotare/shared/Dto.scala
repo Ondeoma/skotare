@@ -88,7 +88,9 @@ final case class KeyValue(name: String, value: String) derives Encoder.AsObject,
 /**
  * 監視の設定（種類ごとに使う項目が違う. 画面のフォームで扱いやすいよう1つの形にまとめる）.
  *  - http: url・method・headers・body・expectStatus（例 200-299,301）・bodyContains・bodyNotContains・bodyRegex・followRedirects・
- *    certExpiryDays（証明書の残りがこの日数を切ったら失敗. 0 なら見ない）
+ *    certExpiryDays（証明書の残りがこの日数を切ったら失敗. 0 なら見ない）・
+ *    basicUser・basicPassword（BASIC 認証. パスワードは入力のときだけ使い、サーバーは basicSecret に暗号化して残す.
+ *    basicSecret はサーバーだけが扱い、画面・API には返さない. 認証の情報は URL と同じオリジンにだけ送る）
  *  - tcp: host・port
  *  - dns: host（引く名前）・recordType（A・AAAA・CNAME・MX・TXT・NS）・dnsServer（空ならシステムの設定）・expect（答えに含まれるべき値. 空なら引けるかだけ）
  *  - ping: host
@@ -107,7 +109,13 @@ final case class MonitorConfig(url: String = "",
                                port: Int = 0,
                                recordType: String = "A",
                                dnsServer: String = "",
-                               expect: String = "") derives Encoder.AsObject, ConfiguredDecoder {
+                               expect: String = "",
+                               basicUser: String = "",
+                               basicPassword: String = "",
+                               basicSecret: String = "") derives Encoder.AsObject, ConfiguredDecoder {
+
+  /** 画面・API に返す形（パスワードと、暗号化したパスワードを除く）. */
+  def shown: MonitorConfig = copy(basicPassword = "", basicSecret = "")
 
   /**
    * 一覧・通知・ログに出す、確かめる相手. URL の利用者名・パスワードとクエリ（トークンなどを含みうる）は出さない.
@@ -168,12 +176,21 @@ object MonitorCheck {
       else if (c.body.length > 65536) Left("送る本文は 64KB までです")
       else if (c.bodyRegex.length > 200 || c.bodyContains.length > 1000 || c.bodyNotContains.length > 1000)
         Left("本文の正規表現は200文字、本文に含む・含まない文字は1000文字までです")
+      else if (c.basicUser.length > 200 || c.basicPassword.length > 1000)
+        Left("BASIC 認証のユーザー名は200文字、パスワードは1000文字までです")
+      else if (c.basicUser.contains(':') || (c.basicUser + c.basicPassword).exists(ch => ch == '\r' || ch == '\n'))
+        Left("BASIC 認証のユーザー名に「:」と改行は使えません（パスワードに改行は使えません）")
+      else if (c.basicUser.trim.nonEmpty && c.headers.exists(_.name.trim.equalsIgnoreCase("Authorization")))
+        Left("BASIC 認証を使うときは、ヘッダーに Authorization を入れないでください")
       else StatusMatcher.parse(c.expectStatus).map(_ =>
         c.copy(
           url = url,
           method = c.method.toUpperCase,
           headers = c.headers.map(h => KeyValue(h.name.trim, h.value)).filter(_.name.nonEmpty),
-          expectStatus = c.expectStatus.replace(" ", "")
+          expectStatus = c.expectStatus.replace(" ", ""),
+          basicUser = c.basicUser.trim,
+          basicPassword = if (c.basicUser.trim.isEmpty) "" else c.basicPassword,
+          basicSecret = if (c.basicUser.trim.isEmpty) "" else c.basicSecret
         )
       )
     case Kind.Tcp =>
@@ -270,7 +287,8 @@ final case class MonitorDto(id: UUID,
                             recent: List[Boolean],
                             canary: Boolean = false,
                             confirmRegions: Int = 0,
-                            regions: List[RegionStateDto] = Nil)
+                            regions: List[RegionStateDto] = Nil,
+                            hasBasicPassword: Boolean = false)
   derives Encoder.AsObject, Decoder {
 
   /** 変えるときの要求（今の設定のまま）. */

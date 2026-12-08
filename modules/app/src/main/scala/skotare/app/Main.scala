@@ -91,7 +91,8 @@ object Main extends IOApp.Simple {
           nodes,
           senders,
           announcer,
-          WorkerConfig(cfg.node, cfg.api.publicUrl, version, cfg.concurrency, cfg.region, cfg.probePolicy)
+          WorkerConfig(cfg.node, cfg.api.publicUrl, version, cfg.concurrency, cfg.region, cfg.probePolicy),
+          box
         )
         _ <- purgeLoop(users, new JobLock(xa, cfg.node)).background
         _ <- worker.run.background

@@ -3,7 +3,7 @@ package skotare.api
 import cats.effect.*
 import cats.effect.std.Semaphore
 import cats.syntax.all.*
-import skotare.core.{ErrorCode, Probe}
+import skotare.core.{ErrorCode, Probe, ProbeResult}
 import skotare.db.*
 import sbirds.observe.{Log, Metrics, Telemetry}
 
@@ -33,7 +33,8 @@ final class Worker(monitors: MonitorStore,
                    nodes: NodeStore,
                    senders: Senders,
                    announcer: Announcer,
-                   cfg: WorkerConfig) {
+                   cfg: WorkerConfig,
+                   box: Option[skotare.auth.SecretBox] = None) {
 
   /** d ごとに繰り返す. 失敗しても止めず、code を付けてログに出す. */
   private def every(d: FiniteDuration, code: ErrorCode)(io: IO[Unit]): IO[Nothing] =
@@ -70,7 +71,10 @@ final class Worker(monitors: MonitorStore,
   def check(m: DueMonitor): IO[Unit] =
     Telemetry.span("monitor.check", "monitor.kind" -> m.kind, "monitor.name" -> m.name, "region" -> m.region) {
       for {
-        r <- Probe.run(m.kind, m.config, m.timeoutMs.millis, cfg.probePolicy)
+        r <- BasicAuth.credentials(box, m.config).fold(
+          e => IO.pure(ProbeResult(false, None, e)),
+          basic => Probe.run(m.kind, m.config, m.timeoutMs.millis, cfg.probePolicy, basic)
+        )
         at <- IO.realTimeInstant
         _ <- Metrics.count(
           "skotare.checks",
