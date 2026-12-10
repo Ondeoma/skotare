@@ -163,9 +163,6 @@ final class MonitorStore(xa: Transactor[IO]) extends TxStore(xa) {
 
   def list: IO[List[MonitorDto]] = tx(listC(None))
 
-  /** 指定した監視だけ（ステータスページ）. */
-  def listOf(ids: List[UUID]): IO[List[MonitorDto]] = if ids.isEmpty then IO.pure(Nil) else tx(listC(Some(ids)))
-
   /** 名前と状態だけ（ステータスページ. 稼働率などの重い集計をしない）. */
   def statuses(ids: List[UUID]): IO[Map[UUID, (String, String)]] =
     if ids.isEmpty then IO.pure(Map.empty)

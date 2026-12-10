@@ -44,7 +44,7 @@ Scala 3（http4s・doobie・PostgreSQL）、画面は Scala.js + [Scalactive](ht
 | モジュール | 内容 |
 |---|---|
 | `modules/shared` | バックエンドと画面（Scala.js）で共有する API の型と入力の確かめ（circe） |
-| `modules/core` | 監視の確かめ方（HTTP(S)・TCP・DNS・PING. JDK の機能だけで行う） |
+| `modules/core` | 監視の確かめ方（HTTP(S) は http4s の ember クライアント、TCP・DNS・PING は JDK の機能. 宛先の確認は sbirds-lib の net） |
 | `modules/db` | PostgreSQL（doobie・Flyway）. 監視・結果・障害・通知の行列・ステータスページ・ノード |
 | `modules/auth` | API トークンの接頭辞・秘密の値の暗号化の salt（OIDC などの中身は sbirds-lib の auth） |
 | `modules/devidp` | 開発・テスト用の簡易 OIDC プロバイダ（中身は sbirds-lib の devidp） |
@@ -115,9 +115,9 @@ DB はすべての拠点から届く場所に置き、冗長にします（DB �
 | `REGION` | このノードの拠点の名前（既定 `default`。同じ場所のノードは同じ名前にする。例 `tokyo`・`osaka`） |
 | `CHECK_CONCURRENCY` | 1台で同時に確かめる数（既定 16、1〜256） |
 | `PROBE_ALLOW_INTERNAL` | 監視してよい内部のアドレス（ホスト名・IP アドレス・CIDR をカンマか空白で区切る。例 `10.1.0.0/16,intra.example.internal`）。既定は空で、内部のアドレス（ループバック・プライベート・リンクローカル〈クラウドのメタデータ〉など）は監視できない。ホスト名は完全一致で、名前を引いた結果は確かめない |
-| `NOTIFY_ALLOW_INTERNAL` | 通知（Webhook・stui の受信 Webhook・skereru の URL）を送ってよい内部のアドレス（書き方は `PROBE_ALLOW_INTERNAL` と同じ）。既定は空。`STUI_URL`・`STUI_INTERNAL_URL` のホストは書かなくても許す |
-| `APP_SECRET` | 通知先の秘密の値（stui の Webhook の URL・skereru の APIキー）を暗号化する鍵（16文字以上。全ノードで同じ値にする。通知先を使うときは必須） |
-| `STUI_URL`・`STUI_CLIENT_ID`・`STUI_CLIENT_SECRET`・`STUI_INTERNAL_URL` | stui との連携（通知先に stui のチャンネルを選ぶ）。stui の `OAUTH_CLIENTS` に skotare を登録し（`redirectUri` は `{PUBLIC_URL}/api/integrations/stui/callback`、`scopes` は `["read","write"]`）、その id・secret を入れる。`STUI_INTERNAL_URL` はサーバーから呼ぶ URL（省くと `STUI_URL`）。`STUI_INTERNAL_URL` はサーバーから stui を呼ぶ内側の URL（省くと `STUI_URL`） |
+| `NOTIFY_ALLOW_INTERNAL` | 通知（Webhook・stui の受信 Webhook・skereru の URL）を送ってよい内部のアドレス（書き方は `PROBE_ALLOW_INTERNAL` と同じ）。既定は空。stui が作った受信 Webhook（`STUI_URL`・`STUI_INTERNAL_URL` と同じオリジンの `/hooks/…`）だけは書かなくても送る |
+| `APP_SECRET` | 秘密の値（通知先の stui の受信 Webhook の URL・skereru の APIキー・Webhook の URL、監視の BASIC 認証のパスワード、stui との連携のトークン）を暗号化する鍵（16文字以上。全ノードで同じ値にする。通知先・BASIC 認証・stui との連携を使うときは必須） |
+| `STUI_URL`・`STUI_CLIENT_ID`・`STUI_CLIENT_SECRET`・`STUI_INTERNAL_URL` | stui との連携（通知先に stui のチャンネルを選ぶ）。stui の `OAUTH_CLIENTS` に skotare を登録し（`redirectUri` は `{PUBLIC_URL}/api/integrations/stui/callback`、`scopes` は `["read","write"]`）、その id・secret を入れる（3つとも書くか、どれも書かない）。`STUI_INTERNAL_URL` はサーバーから stui を呼ぶ内側の URL（省くと `STUI_URL`） |
 | `OAUTH_CLIENTS` | skotare を利用者の権限で使うサービス（OAuth のクライアント）。`[{"id":"skakapo","secret":"…（16文字以上）","redirectUri":"https://…/api/connections/callback","name":"skakapo","scopes":["read","write"]}]`（`scopes` を省くと `read` だけ） |
 | `RATE_LIMIT_AUTH` / `RATE_LIMIT_PUBLIC` | IP ごとの1分あたりの回数の上限。ログインと OAuth の認可の画面（`/auth/…`・`/oauth/authorize`、既定 20）と、OAuth のトークンの発行・失効（`/oauth/token`・`/oauth/revoke`）・ステータスページ（`/api/public/…`）（既定 120）。0 で制限しない |
 | `TRUSTED_PROXIES` | リバースプロキシの IP か CIDR（カンマ区切り）。そこから来た要求だけ `X-Forwarded-For` から利用者の IP を読む |
@@ -154,15 +154,20 @@ skotare は、同じ技術で作っている兄弟プロジェクト（[stui](ht
 - 監視（HTTP・TCP・PING・DNS のサーバー）と通知は、ログインした人が指定した相手に、skotare のサーバーからつなぎます。
   内部のアドレス（ループバック・プライベート・リンクローカル〈クラウドのメタデータ〉など）へは、既定ではつなぎません。
   社内のサーバーを監視する・社内へ通知するときは、管理者が `PROBE_ALLOW_INTERNAL`・`NOTIFY_ALLOW_INTERNAL` に相手（ホスト名・CIDR）を書きます。
-  名前を引いた結果のすべてのアドレスで確かめ、HTTP のリダイレクトは行き先を1回ごとに確かめます（5回まで）。通知はリダイレクトを追いません。
+  名前を引いた結果のすべてのアドレスで確かめ、確かめたアドレスにそのままつなぎます（つなぐときに名前を引き直さないので、DNS の向き先を途中で変えて内部へ向けることはできません）。
+  HTTP のリダイレクトは行き先を1回ごとに確かめます（5回まで）。ほかのオリジンへ移ったら、BASIC 認証と、利用者が決めたヘッダー（`Accept` などを除く）は送りません。通知はリダイレクトを追いません。
+  DNS の監視で問い合わせる DNS サーバーを選ばないとき（ノードのリゾルバー）は、内部のアドレスを指す名前は引かせず、A・AAAA の答えに内部のアドレスが混ざっていれば答えを出しません。
+  「試す」「今すぐ確かめる」は、1人あたり1分に20回・同時に3件までです。
   ログインできる人は `OIDC_ALLOWED_GROUPS` で絞ってください（未設定では起動しません。絞らないときは `OIDC_ALLOW_ANY_USER=true` を明示）
 - 一覧・通知・ログ・プッシュ通知に出す監視先の URL からは、利用者名・パスワードとクエリを除きます
 - 無効にしたユーザーと、ログアウトした端末にはプッシュ通知を送りません
 - ホスト名は英数字・`.`・`-`（と IP アドレス）だけを受け付け、`ping` はシェルを通さずに引数で渡します。ヘッダーに改行は入れられません
 - 通知先の秘密の値は `APP_SECRET` の鍵で暗号化して保存し、画面・API には返しません。種類や送り先を変えるときは入れ直してもらいます
-- 監視の設定（送るヘッダー・本文を含む）は、ログインした人と API トークン（参照のみを含む）から見えます。監視先の認証に使う値は、監視専用の権限の小さいものにしてください
+- 通知先に stui のチャンネルを新しく選ぶ・替える操作と、チャンネルの一覧は画面からだけ受け付けます（API トークン・OAuth で連携したアプリに、持ち主の stui との連携を使わせない）
+- 監視・通知先・ページの名前に改行などの制御文字は入れられません（通知の見出し・ログの行を偽らせない）
+- 監視の設定（送るヘッダー・本文を含む）は、ログインした人と API トークン（参照のみを含む）から見えます。ただし認証の値らしいヘッダー（`Authorization`・`Cookie`・`…-Key`・`…-Token` など）の値は伏せて返します（DB には平文で残ります）。伏せたまま保存すると今の値を使い、URL のオリジンを変えたら入れ直してもらいます。監視先の認証に使う値は、監視専用の権限の小さいものにしてください
 - 本文の正規表現は200文字まで、照合は本文の先頭 64KB に 0.5 秒までにしています（時間のかかる正規表現でサーバーを止めさせない）
 - ログインは state をブラウザの Cookie にも結び付けて確かめます（ログイン CSRF 対策）。開発用のログイン（`DEV_LOGIN`）のときは 127.0.0.1 でだけ待ち受けます
-- ステータスページは監視の URL・ホスト・内部の名前を出しません
+- ステータスページは監視の URL・ホスト・エラーの詳細・障害の原因を出しません。名前は「ページでの名前」を出し、付けていない監視は監視の名前をそのまま出します（内部の名前を付けた監視には、ページでの名前を付けてください）
 - OAuth の認可コード（60秒・1回だけ）・アクセストークン・refresh token もハッシュだけを保存します。許可の画面は Cookie と hidden の値の照合で CSRF を防ぎます
 - セッション・API トークンはハッシュだけを保存します。画面からの更新には `X-Skotare` ヘッダーを要求します（CSRF 対策）

@@ -46,7 +46,6 @@ def mounted(s: State): Unit = {
 def logout(): Unit = Toasts.report(Pwa.disable().recover { case _ => "off" }.flatMap(_ => Api.logout()))(url => dom.window.location.href = url)
 
 def loggedIn = computed(Store.me.v.isDefined && !Router.href.v.contains("/s/"))
-def meBrief = Store.me.mapC(_.map(_.brief.person))
 def userName = Store.me.mapC(_.map(_.name).getOrElse(""))
 def userEmail = Store.me.mapC(_.flatMap(_.email).getOrElse(""))
 def loadingClass = Store.loading.mapC(l => if (l) "progress on" else "progress")
@@ -69,7 +68,7 @@ def navClass(p: String) = Router.href.mapC { h =>
     </nav>
     <div class="spacer"></div>
     <div class="me">
-      <button class="ghost me-btn" @click="s.menu := !s.menu.v"><Avatar :user="meBrief.v" :size="30" /></button>
+      <button class="ghost me-btn" @click="s.menu := !s.menu.v"><Avatar :user="Store.meBrief.v" :size="30" /></button>
       <div v-if="s.menu" class="menu-bg" @click="s.menu := false"></div>
       <div v-if="s.menu" class="menu" @click="s.menu := false">
         <div class="who"><b>{{ userName }}</b><span class="muted small">{{ userEmail }}</span></div>

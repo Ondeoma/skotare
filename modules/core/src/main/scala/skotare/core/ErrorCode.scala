@@ -32,6 +32,7 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
   case ApiTokenNotFound extends ErrorCode("SKOTARE-1204", 404, "API トークンが見つかりません")
   case MonitorNotFound extends ErrorCode("SKOTARE-2001", 404, "監視が見つかりません")
   case MonitorNotFoundOrPaused extends ErrorCode("SKOTARE-2002", 404, "監視が見つからないか、止めています")
+  case MonitorTestTooFrequent extends ErrorCode("SKOTARE-2003", 429, "監視を試す・今すぐ確かめるのは、1人あたり1分に20回・同時に3件までです")
   case NotifierNotFound extends ErrorCode("SKOTARE-3001", 404, "通知先が見つかりません")
   case NotifierTestSendFailed extends ErrorCode("SKOTARE-3002", 502, "送れませんでした")
   case NotifierTestTooFrequent extends ErrorCode("SKOTARE-3003", 429, "試しの送信は10秒に1回までです")
@@ -41,6 +42,8 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
   case StuiNotConfigured extends ErrorCode("SKOTARE-5002", 404, "stui との連携が設定されていません")
   case StuiNeedsAppSecret extends ErrorCode("SKOTARE-5003", 503, "stui と連携するには APP_SECRET を設定してください")
   case StuiStateMissing extends ErrorCode("SKOTARE-5004", 400, "state がありません")
+  case StuiChannelNotFromScreen
+    extends ErrorCode("SKOTARE-5005", 403, "stui のチャンネルを選ぶ・替えるのは画面から行ってください（API トークンではできません）")
   case PushServiceNotAllowed extends ErrorCode("SKOTARE-5101", 400, "このプッシュのサービスには送れません")
   case PushSubscriptionInvalid extends ErrorCode("SKOTARE-5102", 400, "購読の内容が正しくありません")
   case PushDeviceLimitReached extends ErrorCode("SKOTARE-5103", 400, "プッシュ通知を受け取る端末は20台までです。使わない端末を外してください")

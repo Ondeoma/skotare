@@ -114,8 +114,13 @@ final case class MonitorConfig(url: String = "",
                                basicPassword: String = "",
                                basicSecret: String = "") derives Encoder.AsObject, ConfiguredDecoder {
 
-  /** 画面・API に返す形（パスワードと、暗号化したパスワードを除く）. */
-  def shown: MonitorConfig = copy(basicPassword = "", basicSecret = "")
+  /** 画面・API に返す形（パスワードと、暗号化したパスワードを除き、秘密のヘッダーの値を伏せる）. */
+  def shown: MonitorConfig =
+    copy(
+      basicPassword = "",
+      basicSecret = "",
+      headers = headers.map(h => if (SecretHeaders.sensitive(h.name)) h.copy(value = SecretHeaders.Mask) else h)
+    )
 
   /**
    * 一覧・通知・ログに出す、確かめる相手. URL の利用者名・パスワードとクエリ（トークンなどを含みうる）は出さない.
@@ -125,6 +130,20 @@ final case class MonitorConfig(url: String = "",
     case Kind.Tcp => s"$host:$port"
     case Kind.Dns => s"$recordType $host" + (if (dnsServer.isEmpty) "" else s" @$dnsServer")
     case _ => host
+  }
+}
+
+/**
+ * 認証の値などを入れるヘッダー（Authorization・Cookie・…-Key・…-Token など）. 画面・API には値を伏せて（Mask）返す.
+ * 伏せたまま保存したときは今の値を使う（ただし URL のオリジンを変えたら入れ直してもらう. BASIC 認証のパスワードと同じ）.
+ */
+object SecretHeaders {
+  val Mask = "********"
+
+  def sensitive(name: String): Boolean = {
+    val n = name.trim.toLowerCase
+    Set("authorization", "proxy-authorization", "cookie").contains(n) || n.endsWith("-key") || n.endsWith("-token") ||
+    n.contains("secret") || n.contains("password") || n.contains("apikey")
   }
 }
 
@@ -157,6 +176,28 @@ object MonitorCheck {
   private val hostRe = "^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$|^\\[?[0-9A-Fa-f:]+\\]?$".r
   private val headerRe = "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$".r
 
+  /** 監視の要求に入れられないヘッダー（接続・本文の長さは skotare が決める. 宛先のホストは URL で決める. 小文字）. */
+  val RestrictedHeaders: Set[String] =
+    Set(
+      "host",
+      "content-length",
+      "transfer-encoding",
+      "connection",
+      "upgrade",
+      "expect",
+      "te",
+      "keep-alive",
+      "trailer",
+      "proxy-connection"
+    )
+
+  /** http(s) の URL（前後の空白を除いて2000文字まで. 途中に空白を含まない）. 監視の URL・通知先の URL で使う. */
+  def httpUrl(s: String): Option[String] = {
+    val t = s.trim
+    if ((t.startsWith("https://") || t.startsWith("http://")) && t.length <= 2000 && !t.exists(_.isWhitespace)) Some(t)
+    else None
+  }
+
   def host(h: String): Either[String, String] = {
     val t = h.trim
     if (t.isEmpty) Left("ホスト名を入れてください") else if (hostRe.matches(t)) Right(t) else Left(s"ホスト名が正しくありません: $t")
@@ -165,12 +206,15 @@ object MonitorCheck {
   def validate(kind: String, c: MonitorConfig): Either[String, MonitorConfig] = kind match {
     case Kind.Http =>
       val url = c.url.trim
-      if (!(url.startsWith("http://") || url.startsWith("https://")) || url.length > 2000)
-        Left("URL は http:// か https:// で始めてください")
+      if (httpUrl(url).isEmpty) Left("URL は http:// か https:// で始めてください（2000文字まで. 空白は入れられません）")
       else if (!Methods.contains(c.method.toUpperCase)) Left(s"メソッドは ${Methods.mkString("・")} のどれかです")
       else if (c.headers.size > 30 || c.headers.exists(h => h.value.length > 4000)) Left("ヘッダーは30件、値は4000文字までです")
       else if (c.headers.exists(h => !headerRe.matches(h.name.trim) || h.value.exists(ch => ch == '\r' || ch == '\n')))
         Left("ヘッダーの名前・値が正しくありません")
+      else if (c.headers.exists(h => RestrictedHeaders.contains(h.name.trim.toLowerCase)))
+        Left(
+          s"ヘッダーに ${c.headers.map(_.name.trim).filter(n => RestrictedHeaders.contains(n.toLowerCase)).mkString("・")} は入れられません"
+        )
       else if (c.certExpiryDays < 0 || c.certExpiryDays > 365) Left("証明書の残りの日数は 0〜365 です")
       else if (c.certExpiryDays > 0 && !url.startsWith("https://")) Left("証明書の期限を確かめるのは https:// の URL のときだけです")
       else if (c.body.length > 65536) Left("送る本文は 64KB までです")
@@ -389,7 +433,8 @@ final case class NotifierDto(id: UUID,
                              hasSecret: Boolean,
                              allMonitors: Boolean,
                              monitorIds: List[UUID],
-                             enabled: Boolean) derives Encoder.AsObject, Decoder
+                             enabled: Boolean,
+                             lastError: Option[String] = None) derives Encoder.AsObject, Decoder
 
 /** 外部のサービスとの連携（stui）. connected は自分が連携しているか. */
 final case class IntegrationDto(provider: String, name: String, url: String, connected: Boolean)

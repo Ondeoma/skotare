@@ -153,6 +153,30 @@ class ProbeSpec extends munit.CatsEffectSuite {
           x.sendResponseHeaders(200, body.length.toLong); x.getResponseBody.write(body); x.close()
         }
       )
+      // /hdr は受け取ったヘッダー（Host・Authorization・Cookie・Accept）を、/body はメソッドと本文の長さと本文を返す
+      def text(x: com.sun.net.httpserver.HttpExchange, s: String): Unit = {
+        val b = s.getBytes("UTF-8")
+        if x.getRequestMethod == "HEAD" then x.sendResponseHeaders(200, -1)
+        else { x.sendResponseHeaders(200, b.length.toLong); x.getResponseBody.write(b) }
+        x.close()
+      }
+      srv.createContext(
+        "/hdr",
+        x => {
+          val h = (n: String) => Option(x.getRequestHeaders.getFirst(n)).getOrElse("-")
+          text(x, s"host=${h("Host")} auth=${h("Authorization")} cookie=${h("Cookie")} accept=${h("Accept")}")
+        }
+      )
+      srv.createContext(
+        "/body",
+        x => {
+          val b = new String(x.getRequestBody.readAllBytes(), "UTF-8")
+          text(
+            x,
+            s"${x.getRequestMethod} len=${Option(x.getRequestHeaders.getFirst("Content-Length")).getOrElse("-")} $b"
+          )
+        }
+      )
       srv.start()
       srv
     })(s => IO.blocking(s.stop(0))).map(_.getAddress.getPort)
@@ -204,6 +228,114 @@ class ProbeSpec extends munit.CatsEffectSuite {
         _ = assert(away.ok, away.message)
       } yield ()
     }
+  }
+
+  test("HTTP: 名前は1回だけ引いて確かめ、確かめたアドレスにつなぐ（DNS の再束縛で内部へ向けさせない）") {
+    httpServer.use { port =>
+      // 1回目は許したアドレス（手元のサーバー）、2回目からは許していない内部のアドレスを返す名前
+      Ref[IO].of(0).flatMap { n =>
+        val rebind: Probe.Lookup = {
+          case "rebind.test" =>
+            n.getAndUpdate(_ + 1).map(i =>
+              List(java.net.InetAddress.getByName(if i == 0 then "127.0.0.1" else "169.254.169.254"))
+            )
+          case h => Probe.systemLookup(h)
+        }
+        for {
+          r <- Probe.run(
+            Kind.Http,
+            MonitorConfig(url = s"http://rebind.test:$port/hdr", bodyContains = s"host=rebind.test:$port"),
+            3.seconds,
+            loopback,
+            lookup = rebind
+          )
+          _ = assert(r.ok, r.message)
+          // つなぐときに名前を引き直していない（システムのリゾルバーは rebind.test を知らないので、引き直せば失敗する）
+          calls <- n.get
+          _ = assertEquals(calls, 1)
+          // 2回目の答え（内部のアドレス）では断る
+          again <- Probe.run(
+            Kind.Http,
+            MonitorConfig(url = s"http://rebind.test:$port/ok"),
+            3.seconds,
+            loopback,
+            lookup = rebind
+          )
+          _ = assert(!again.ok && again.message.contains("内部のアドレス"), again.message)
+          // TCP・PING も同じ引き方で確かめる
+          tcp <-
+            Probe.run(Kind.Tcp, MonitorConfig(host = "rebind.test", port = port), 2.seconds, loopback, lookup = rebind)
+          _ = assert(!tcp.ok && tcp.message.contains("内部のアドレス"), tcp.message)
+        } yield ()
+      }
+    }
+  }
+
+  test("HTTP: ほかのオリジンへのリダイレクトでは、利用者が決めた認証の値・Cookie を送らない") {
+    (httpServer, httpServer).tupled.use { (port, other) =>
+      val headers =
+        List(KeyValue("Authorization", "Bearer secret"), KeyValue("Cookie", "s=1"), KeyValue("Accept", "text/plain"))
+      def run(url: String, expect: String) =
+        Probe.run(Kind.Http, MonitorConfig(url = url, headers = headers, bodyContains = expect), 3.seconds, loopback)
+      for {
+        same <- run(s"http://127.0.0.1:$port/to?u=/hdr", "auth=Bearer secret cookie=s=1 accept=text/plain")
+        _ = assert(same.ok, same.message)
+        away <- run(s"http://127.0.0.1:$port/to?u=http://127.0.0.1:$other/hdr", "auth=- cookie=- accept=text/plain")
+        _ = assert(away.ok, away.message)
+      } yield ()
+    }
+  }
+
+  test("HTTP: メソッド・本文を送る（HEAD は本文なし）") {
+    httpServer.use { port =>
+      def run(c: MonitorConfig) = Probe.run(Kind.Http, c, 3.seconds, loopback)
+      for {
+        post <- run(MonitorConfig(
+          url = s"http://127.0.0.1:$port/body",
+          method = "POST",
+          body = "a=1",
+          bodyContains = "POST len=3 a=1"
+        ))
+        _ = assert(post.ok, post.message)
+        empty <- run(MonitorConfig(url = s"http://127.0.0.1:$port/body", method = "POST", bodyContains = "POST len=0"))
+        _ = assert(empty.ok, empty.message)
+        head <- run(MonitorConfig(url = s"http://127.0.0.1:$port/body", method = "HEAD"))
+        _ = assert(head.ok, head.message)
+        // GET には本文も長さも付けない
+        get <- run(MonitorConfig(url = s"http://127.0.0.1:$port/body", method = "GET", bodyContains = "GET len=-"))
+        _ = assert(get.ok, get.message)
+      } yield ()
+    }
+  }
+
+  test("DNS: ノードのリゾルバーでは、内部のアドレスを指す名前を引かせない") {
+    val internal: Probe.Lookup = {
+      case "db.internal" => IO.pure(List(java.net.InetAddress.getByName("10.0.0.5")))
+      case h => IO.raiseError(new java.net.UnknownHostException(h))
+    }
+    val c = MonitorConfig(host = "db.internal", recordType = "TXT")
+    for {
+      r <- Probe.run(Kind.Dns, c, 2.seconds, lookup = internal)
+      _ = assert(!r.ok && r.message.contains("内部のアドレス（db.internal）"), r.message)
+      // 許可リストの範囲なら引ける（答えの確かめも通る）
+      allowed = sbirds.net.NetGuard.Policy.allowList(List("10.0.0.0/8")).toOption.get
+      _ = assert(!Probe.internalAnswer(c.copy(recordType = "A"), allowed)(List("10.0.0.5")))
+    } yield {
+      // A・AAAA の答えに内部のアドレスが混ざっていれば断る
+      val a = c.copy(host = "example.com", recordType = "A")
+      assert(Probe.internalAnswer(a, sbirds.net.NetGuard.Policy.publicOnly)(List("93.184.215.14", "10.1.2.3")))
+      assert(Probe.internalAnswer(a.copy(recordType = "AAAA"), sbirds.net.NetGuard.Policy.publicOnly)(List("::1")))
+      assert(!Probe.internalAnswer(a, sbirds.net.NetGuard.Policy.publicOnly)(List("93.184.215.14")))
+      // A・AAAA 以外の答えは名前で確かめる（dnsGuard）
+      assert(!Probe.internalAnswer(a.copy(recordType = "TXT"), sbirds.net.NetGuard.Policy.publicOnly)(List("10.1.2.3")))
+    }
+  }
+
+  test("入力の確かめ: 接続・宛先を決めるヘッダーは入れられない") {
+    val c = MonitorConfig(url = "https://example.com")
+    assert(MonitorCheck.validate(Kind.Http, c.copy(headers = List(KeyValue("Host", "internal")))).isLeft)
+    assert(MonitorCheck.validate(Kind.Http, c.copy(headers = List(KeyValue("transfer-encoding", "chunked")))).isLeft)
+    assert(MonitorCheck.validate(Kind.Http, c.copy(headers = List(KeyValue("X-Api-Key", "k")))).isRight)
   }
 
   test("BASIC 認証の入力の確かめ") {

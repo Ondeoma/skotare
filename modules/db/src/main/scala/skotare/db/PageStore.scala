@@ -38,7 +38,6 @@ final class PageStore(xa: Transactor[IO]) extends TxStore(xa) {
     }
   )
 
-  def find(id: UUID): IO[Option[StatusPageDto]] = tx(findC(fr"id = $id"))
   def bySlug(slug: String): IO[Option[StatusPageDto]] = tx(findC(fr"slug = $slug"))
 
   private def findC(cond: Fragment) = (fr"select" ++ cols ++ fr"where" ++ cond).query[(
@@ -67,16 +66,20 @@ final class PageStore(xa: Transactor[IO]) extends TxStore(xa) {
           case 0 => Right(none[StatusPageDto]).pure[ConnectionIO]
           case _ =>
             sql"delete from status_page_monitor where page_id = $pid".update.run *>
-              r.items.distinctBy(_.monitorId).zipWithIndex.traverse_ {
-                (it, i) =>
-                  sql"""insert into status_page_monitor (page_id, monitor_id, position, display_name)
-                      select $pid, id, $i, ${it.displayName.map(
-                      _.trim
-                    ).filter(_.nonEmpty)} from monitor where id = ${it.monitorId}""".update.run
-              } *> findC(fr"id = $pid").map(Right(_))
+              insertItemsC(pid, r.items.distinctBy(_.monitorId)) *> findC(fr"id = $pid").map(Right(_))
         }
     }
   }
+
+  /** ページの監視を並べた順に1つの文で入れる（消えた監視の ID は入らない. ページでの名前は前後の空白を除き、空なら入れない）. */
+  private def insertItemsC(pid: UUID, items: List[PageItem]): ConnectionIO[Int] =
+    if items.isEmpty then 0.pure[ConnectionIO]
+    else
+      sql"""insert into status_page_monitor (page_id, monitor_id, position, display_name)
+            select $pid, m.id, (x.pos - 1)::int, nullif(btrim(x.name), '')
+            from unnest(${items.map(_.monitorId).toArray}, ${items.map(_.displayName.getOrElse("")).toArray})
+                 with ordinality as x(monitor_id, name, pos)
+            join monitor m on m.id = x.monitor_id""".update.run
 
   def delete(id: UUID): IO[Boolean] = tx(sql"delete from status_page where id = $id".update.run.map(_ > 0))
 }

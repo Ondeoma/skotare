@@ -33,6 +33,7 @@ object Senders {
  * 通知先へ送る（stui のチャンネル・stui の受信 Webhook・skereru の送信 API・汎用の Webhook）.
  * http は、利用者が決めた URL へ送るクライアント（Main で sbirds.net.NetGuard.client から作る.
  * 内部のアドレスは NOTIFY_ALLOW_INTERNAL で許したものだけ. リダイレクトは追わない）.
+ * 連携先の stui が作った受信 Webhook（STUI_URL・STUI_INTERNAL_URL と同じオリジンの /hooks/…）だけは、stui を呼ぶクライアントで送る.
  */
 final class Senders(http: Client[IO], box: Option[SecretBox], val publicUrl: String, stui: Option[StuiLink] = None) {
 
@@ -43,10 +44,10 @@ final class Senders(http: Client[IO], box: Option[SecretBox], val publicUrl: Str
         "APP_SECRET が設定されていないため、通知先の秘密の値を読めません"
       ).flatMap(_.decrypt(n.secret).toRight("秘密の値を読めません（APP_SECRET を変えましたか？）"))
 
-  private def post(uri: String, body: Json, auth: Option[String] = None): IO[Unit] =
+  private def post(uri: String, body: Json, auth: Option[String] = None, client: Client[IO] = http): IO[Unit] =
     IO.fromEither(Uri.fromString(uri).left.map(_ => new IllegalArgumentException("URL が正しくありません"))).flatMap { u =>
       val req = Request[IO](Method.POST, u).withEntity(body)
-      http.run(auth.fold(req)(t => req.putHeaders(Authorization(Credentials.Token(AuthScheme.Bearer, t))))).use { r =>
+      client.run(auth.fold(req)(t => req.putHeaders(Authorization(Credentials.Token(AuthScheme.Bearer, t))))).use { r =>
         if r.status.isSuccess then IO.unit
         // 相手の本文は返さない（内部のホストの応答を、画面・記録へ持ち出させない）
         else IO.raiseError(new RuntimeException(s"HTTP ${r.status.code}"))
@@ -57,7 +58,7 @@ final class Senders(http: Client[IO], box: Option[SecretBox], val publicUrl: Str
   private def withSecret(n: NotifierRow, payload: Json): IO[Unit] =
     IO.fromEither(secretOf(n).left.map(new IllegalStateException(_))).flatMap { secret =>
       n.kind match {
-        // stui: チャンネルの受信 Webhook（本文は Markdown）
+        // stui: チャンネルの受信 Webhook（本文は Markdown）. 連携先の stui が作った URL なら、許可リストの外でも送る
         case NotifierKind.Stui =>
           post(
             secret,
@@ -65,7 +66,8 @@ final class Senders(http: Client[IO], box: Option[SecretBox], val publicUrl: Str
               "text" -> Messages.body(payload).asJson,
               "username" -> "skotare".asJson,
               "icon_emoji" -> Messages.emoji(payload).asJson
-            )
+            ),
+            client = stui.flatMap(_.hookClient(secret)).getOrElse(http)
           )
         // skereru: メールを送る（APIキーの send のスコープ）
         case NotifierKind.Skereru =>

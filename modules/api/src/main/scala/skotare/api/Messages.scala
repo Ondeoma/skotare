@@ -40,8 +40,9 @@ object Messages {
   /** メールなどの文字だけの本文（Markdown の印を外す）. */
   def plain(p: Json): String = body(p).replace("**", "").replace("`", "").replaceAll("\\\\(.)", "$1")
 
-  /** Markdown で意味を持つ記号を打ち消す（監視の名前に、強調やリンクを差し込ませない）. */
-  def esc(s: String): String = s.flatMap(ch => if "\\`*_[]()<>#!|~".contains(ch) then s"\\$ch" else ch.toString)
+  /** Markdown で意味を持つ記号を打ち消す（監視の名前に、強調やリンクを差し込ませない）. 改行などの制御文字は空白にする（見出しの外に行を足させない）. */
+  def esc(s: String): String =
+    s.flatMap(ch => if "\\`*_[]()<>#!|~".contains(ch) then s"\\$ch" else if ch.isControl then " " else ch.toString)
 
   /** 本文（Markdown）. */
   def body(p: Json): String =

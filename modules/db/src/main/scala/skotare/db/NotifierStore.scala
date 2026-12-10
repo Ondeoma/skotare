@@ -13,7 +13,7 @@ import skotare.shared.*
 
 import java.util.UUID
 
-/** 通知先（secret は暗号化した秘密の値）. */
+/** 通知先（secret は暗号化した秘密の値. lastError は送れていない通知の、最後の失敗の理由）. */
 final case class NotifierRow(id: UUID,
                              name: String,
                              kind: String,
@@ -21,8 +21,10 @@ final case class NotifierRow(id: UUID,
                              secret: String,
                              allMonitors: Boolean,
                              monitorIds: List[UUID],
-                             enabled: Boolean) {
-  def dto: NotifierDto = NotifierDto(id, name, kind, config, secret.nonEmpty, allMonitors, monitorIds, enabled)
+                             enabled: Boolean,
+                             lastError: Option[String] = None) {
+  def dto: NotifierDto =
+    NotifierDto(id, name, kind, config, secret.nonEmpty, allMonitors, monitorIds, enabled, lastError)
 }
 
 /** 送る通知（行列から取ったもの）. */
@@ -31,14 +33,27 @@ final case class OutboxItem(id: UUID, notifier: NotifierRow, payload: Json, atte
 /** 通知先と、送る通知の行列. */
 final class NotifierStore(xa: Transactor[IO]) extends TxStore(xa) {
 
+  // 最後の失敗の理由は、送れていない通知（送り直しを待つもの・諦めたもの）の新しいものから
   private val cols =
     fr"""n.id, n.name, n.kind, n.config, n.secret, n.all_monitors,
-    coalesce((select array_agg(x.monitor_id) from notifier_monitor x where x.notifier_id = n.id), '{}'), n.enabled from notifier n"""
+    coalesce((select array_agg(x.monitor_id) from notifier_monitor x where x.notifier_id = n.id), '{}'), n.enabled,
+    (select o.last_error from notification_outbox o where o.notifier_id = n.id and o.last_error is not null
+     order by o.created_at desc limit 1) from notifier n"""
 
-  private def row(t: (UUID, String, String, Json, String, Boolean, Array[UUID], Boolean)): NotifierRow =
-    NotifierRow(t._1, t._2, t._3, t._4.as[NotifierConfig].getOrElse(NotifierConfig()), t._5, t._6, t._7.toList, t._8)
+  private def row(t: Raw): NotifierRow =
+    NotifierRow(
+      t._1,
+      t._2,
+      t._3,
+      t._4.as[NotifierConfig].getOrElse(NotifierConfig()),
+      t._5,
+      t._6,
+      t._7.toList,
+      t._8,
+      t._9
+    )
 
-  private type Raw = (UUID, String, String, Json, String, Boolean, Array[UUID], Boolean)
+  private type Raw = (UUID, String, String, Json, String, Boolean, Array[UUID], Boolean, Option[String])
 
   def list: IO[List[NotifierRow]] =
     tx((fr"select" ++ cols ++ fr"order by lower(n.name)").query[Raw].to[List].map(_.map(row)))
@@ -62,7 +77,8 @@ final class NotifierStore(xa: Transactor[IO]) extends TxStore(xa) {
     write.flatMap {
       case 0 => none[NotifierRow].pure[ConnectionIO]
       case _ =>
-        sql"delete from notifier_monitor where notifier_id = $nid".update.run *>
+        (if r.enabled then 0.pure[ConnectionIO] else closeDisabledC(Some(nid))) *>
+          sql"delete from notifier_monitor where notifier_id = $nid".update.run *>
           // 選んだ監視は1つの文でまとめて入れる（消えた監視の ID は入らない）
           (if r.monitorIds.isEmpty then 0.pure[ConnectionIO]
            else
@@ -73,20 +89,33 @@ final class NotifierStore(xa: Transactor[IO]) extends TxStore(xa) {
 
   def delete(id: UUID): IO[Boolean] = tx(sql"delete from notifier where id = $id".update.run.map(_ > 0))
 
+  /** 試しの送信をしてよいか（全ノードで、通知先ごとに10秒に1回まで. よければ時刻を残す）. */
+  def tryTest(id: UUID): IO[Boolean] = tx(
+    sql"""update notifier set tested_at = now()
+          where id = $id and (tested_at is null or tested_at <= now() - interval '10 seconds')""".update.run.map(_ > 0)
+  )
+
+  /** 無効にした通知先（notifier が None ならすべて）の、送っていない通知を送らずに閉じる. */
+  private def closeDisabledC(notifier: Option[UUID]): ConnectionIO[Int] =
+    (fr"""update notification_outbox o set sent_at = now(), last_error = '通知先を無効にしたため送りませんでした'
+          from notifier n where n.id = o.notifier_id and not n.enabled and o.sent_at is null""" ++
+      notifier.fold(fr"")(id => fr"and n.id = $id")).update.run
+
   // ---------------------------------------------------------------- 行列（複数ノードで取り合う）
 
   /**
-   * 送る時刻が来たものを取る. 取ったものは5分先に延ばしておく（送っている間にノードが落ちたら、5分後にほかのノードが送り直す）.
+   * 送る時刻が来たものを取る（有効な通知先の分だけ. 無効にした通知先の分は、無効にしたときと掃除のときに閉じる）.
+   * 取ったものは10分先に延ばしておく（送っている間にノードが落ちたら、10分後にほかのノードが送り直す.
+   * 1件の送信は20秒まで、1回に取るのは20件までなので、通知先ごとに順に送っても取り置きの間に送り終える）.
    */
   def claim(n: Int): IO[List[OutboxItem]] = tx(
     for {
-      // 無効にした通知先の分は送らずに閉じる
-      _ <- sql"""update notification_outbox o set sent_at = now(), last_error = '通知先を無効にしたため送りませんでした'
-                 from notifier n where n.id = o.notifier_id and not n.enabled and o.sent_at is null""".update.run
       xs <-
         sql"""with c as (
-                    update notification_outbox o set next_at = now() + interval '5 minutes', attempts = o.attempts + 1
-                    where o.id in (select id from notification_outbox where sent_at is null and next_at <= now() order by next_at limit $n for update skip locked)
+                    update notification_outbox o set next_at = now() + interval '10 minutes', attempts = o.attempts + 1
+                    where o.id in (select x.id from notification_outbox x join notifier nf on nf.id = x.notifier_id
+                                   where x.sent_at is null and x.next_at <= now() and nf.enabled
+                                   order by x.next_at limit $n for update of x skip locked)
                     returning o.id, o.notifier_id, o.payload, o.attempts)
                   select c.id, c.payload, c.attempts, n.id, n.name, n.kind, n.config, n.secret, n.all_monitors, n.enabled
                   from c join notifier n on n.id = c.notifier_id"""
@@ -116,5 +145,16 @@ final class NotifierStore(xa: Transactor[IO]) extends TxStore(xa) {
     ).update.run.void
   }
 
-  def purge: IO[Int] = tx(sql"delete from notification_outbox where sent_at < now() - interval '30 days'".update.run)
+  /** 取ったが送らなかった（同じ通知先の前の通知が送れなかった）ものを、数えずに少し後に回す. */
+  def postpone(ids: List[UUID]): IO[Unit] =
+    if ids.isEmpty then IO.unit
+    else
+      tx(
+        sql"""update notification_outbox set next_at = now() + interval '1 minute', attempts = greatest(attempts - 1, 0)
+                where id = any(${ids.toArray}) and sent_at is null""".update.run.void
+      )
+
+  def purge: IO[Int] = tx(
+    closeDisabledC(None) *> sql"delete from notification_outbox where sent_at < now() - interval '30 days'".update.run
+  )
 }

@@ -34,9 +34,17 @@ trait RouteSupport extends RouteHelpers {
    * 参照のみのトークンでは GET しかできない.
    */
   protected def authed(req: Request[IO])(f: User => IO[Response[IO]]): IO[Response[IO]] =
+    authedFrom(req)((u, _) => f(u))
+
+  /** authed と同じ. f の2つ目は、画面（Cookie のセッション）からの要求か（API トークンなら false）. */
+  protected def authedFrom(req: Request[IO])(f: (User, Boolean) => IO[Response[IO]]): IO[Response[IO]] =
     principal(req)(p =>
-      if p.canWrite || readOnly(req) then f(p.user) else err(ErrorCode.ApiTokenReadOnly)
+      if p.canWrite || readOnly(req) then f(p.user, p.token.isEmpty) else err(ErrorCode.ApiTokenReadOnly)
     )
+
+  /** クエリの UUID（読めなければ None）. */
+  protected def uuidParam(req: Request[IO], name: String): Option[java.util.UUID] =
+    param(req, name).flatMap(s => scala.util.Try(java.util.UUID.fromString(s)).toOption)
 
   /** 画面（Cookie のセッション）からだけ受け付ける操作（API トークンの管理など）. */
   protected def interactive(req: Request[IO])(f: User => IO[Response[IO]]): IO[Response[IO]] =

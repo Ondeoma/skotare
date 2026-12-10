@@ -25,7 +25,6 @@ def save(s: State): Unit =
 
 // ---------------------------------------------------------------- アイコン
 
-def meBrief = Store.me.mapC(_.map(_.brief.person))
 def uploaded = Store.me.mapC(_.exists(_.avatarUploaded))
 
 def avatarDone(me: MeDto, msg: String): Unit = {
@@ -50,7 +49,7 @@ def removeAvatar(): Unit =
       <h2>アカウント</h2>
       <div class="field"><span>アイコン</span>
         <div class="row avatar-row">
-          <Avatar :user="meBrief.v" :size="64" />
+          <Avatar :user="Store.meBrief.v" :size="64" />
           <label class="btn">画像を選ぶ<input type="file" accept="image/png,image/jpeg,image/gif,image/webp" class="hidden-file" @change="pickAvatar(event)"></label>
           <button v-if="uploaded" type="button" class="ghost" @click="removeAvatar()">消す</button>
         </div>

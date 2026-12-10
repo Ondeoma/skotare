@@ -46,7 +46,7 @@ object Main extends IOApp.Simple {
 
   def run: IO[Unit] =
     for {
-      cfg <- Config.load
+      cfg <- Config.load(version)
       n <- Database.migrateWithRetry(cfg.db, notReady = ErrorCode.DatabaseNotReady)
       _ <- Log.println(s"[skotare] database migrated ($n migration(s) applied)")
       _ <- (for {
@@ -85,6 +85,7 @@ object Main extends IOApp.Simple {
         pushStore = new PushStore(xa, keepOwner = true)
         push <- Resource.eval(PushService.create(pushStore, http, cfg.api.publicUrl, "skotare"))
         announcer = new Announcer(Some(users -> push), cfg.api.publicUrl)
+        lock = new JobLock(xa, cfg.node)
         worker = new Worker(
           monitors,
           notifiers,
@@ -92,12 +93,13 @@ object Main extends IOApp.Simple {
           senders,
           announcer,
           WorkerConfig(cfg.node, cfg.api.publicUrl, version, cfg.concurrency, cfg.region, cfg.probePolicy),
-          box
+          box,
+          Some(lock)
         )
-        _ <- purgeLoop(users, new JobLock(xa, cfg.node)).background
+        _ <- purgeLoop(users, lock).background
         _ <- worker.run.background
         web <- Resource.eval(cfg.staticDir.traverse(spa(_, sess.appNames)))
-        routes = new MonitorRoutes(
+        domain = ApiRoutes.domain(
           monitors,
           notifiers,
           pages,
@@ -109,7 +111,7 @@ object Main extends IOApp.Simple {
           Some(stui),
           cfg.probePolicy
         )
-        all = ApiRoutes(oidc, users, sess, cfg.api, routes, Some(pushStore -> push), stui.routes) <+>
+        all = ApiRoutes(oidc, users, sess, cfg.api, domain, Some(pushStore -> push)) <+>
           Health.routes(Database.ping(xa)) <+> RumRoutes.routes <+> web.getOrElse(HttpRoutes.empty[IO])
         // セキュリティのヘッダーは、見つからない 404・内部エラーの 500 にも付ける
         httpApp <- HttpTelemetry(

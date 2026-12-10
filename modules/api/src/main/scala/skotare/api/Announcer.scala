@@ -23,7 +23,8 @@ final class Announcer(push: Option[(UserStore, PushService)], publicUrl: String)
       s"/monitors/${t.monitorId}",
       Some(s"monitor-${t.monitorId}")
     )
-    val line = s"[skotare] ${t.event.toUpperCase} ${t.name} (${t.target}): ${t.message}"
+    // 名前・相手・説明の改行などは空白にする（ログの1行を偽らせない）
+    val line = Announcer.oneLine(s"[skotare] ${t.event.toUpperCase} ${t.name} (${t.target}): ${t.message}")
     (if t.down then Log.warn(line) else Log.info(line)) *>
       Metrics.count("skotare.monitor.transitions", "to" -> t.to, "kind" -> t.kind) *> pushAll(msg)
   }
@@ -33,4 +34,8 @@ final class Announcer(push: Option[(UserStore, PushService)], publicUrl: String)
      else Log.warn(s"[skotare] REGION ${c.region} ${c.from} -> ${c.to}: ${c.reason}")) *>
       Metrics.count("skotare.region.transitions", "to" -> c.to, "region" -> c.region) *>
       pushAll(PushMessage(Messages.subject(c.payload(publicUrl)), c.reason.take(300), "/", Some(s"region-${c.region}")))
+}
+
+object Announcer {
+  def oneLine(s: String): String = s.map(c => if c.isControl then ' ' else c)
 }

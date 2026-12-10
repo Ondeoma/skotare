@@ -9,6 +9,9 @@ import scala.scalajs.concurrent.JSExecutionContext.Implicits.queue
 object Store {
 
   val me: RV[Option[MeDto]] = RV(None)
+
+  /** アイコンに渡す自分（ヘッダー・設定の画面で使う）. */
+  def meBrief = me.mapC(_.map(_.brief.person))
   val config: RV[Option[ClientConfigDto]] = RV(None)
   val monitors: RV[List[MonitorDto]] = RV(Nil)
   val summary: RV[Option[SummaryDto]] = RV(None)

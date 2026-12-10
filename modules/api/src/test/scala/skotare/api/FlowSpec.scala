@@ -187,7 +187,14 @@ class FlowSpec extends munit.CatsEffectSuite {
       val box = Some(SecretBox("test-app-secret-0123456789"))
       val siblings = Client.fromHttpApp(fakeSiblings.orNotFound)
       val stui = new StuiLink(
-        Some(LinkService("stui", "https://stui.test", "skotare", "skotare-test-secret-0123456789")),
+        Some(sbirds.links.LinkConfig(
+          "stui",
+          "https://stui.test",
+          "https://stui.test",
+          "skotare",
+          "skotare-test-secret-0123456789",
+          "read write"
+        )),
         new IntegrationTokenStore(xa),
         siblings,
         box,
@@ -211,8 +218,7 @@ class FlowSpec extends munit.CatsEffectSuite {
         users,
         sess,
         apiCfg,
-        new MonitorRoutes(monitors, notifiers, pages, nodes, senders, box, sess, announcer, Some(stui), loopback),
-        extra = stui.routes
+        ApiRoutes.domain(monitors, notifiers, pages, nodes, senders, box, sess, announcer, Some(stui), loopback)
       ).orNotFound
       Env(idp.routes.orNotFound, app, xa, worker, monitors, nodes, s"http://127.0.0.1:${srv.address.port.value}/health")
     }
@@ -316,7 +322,9 @@ class FlowSpec extends munit.CatsEffectSuite {
         ),
         MonitorReq("x", Kind.Tcp, MonitorConfig(host = "example.com", port = 70000)),
         MonitorReq("x", Kind.Ping, MonitorConfig(host = "a b; rm -rf /")),
-        MonitorReq("x", "smtp", MonitorConfig())
+        MonitorReq("x", "smtp", MonitorConfig()),
+        // 名前に改行（通知の見出し・ログの行を偽る）
+        httpMonitor("x\n**偽の行**", "https://example.com")
       ).traverse(r => call(t, Method.POST, "/api/monitors", Some(r.asJson)).map(_.status))
       _ = assertEquals(bad.distinct, List(Status.BadRequest))
     } yield ()
@@ -377,6 +385,33 @@ class FlowSpec extends munit.CatsEffectSuite {
       ).flatMap(json[MonitorDto])
       _ = assert(!off.hasBasicPassword)
       _ <- e.monitors.config(m.id).map(c => assert(c.exists(_.basicSecret.isEmpty)))
+      _ <- call(t, Method.DELETE, s"/api/monitors/${m.id}")
+    } yield ()
+  }
+
+  test("秘密のヘッダー: 値は伏せて返し、伏せたまま保存すると今の値を使う. ホストを変えたら入れ直す") {
+    val e = fixture()
+    val req = httpMonitor("鍵つき", e.targetUrl)
+    val withKey = req.copy(config =
+      req.config.copy(headers = List(KeyValue("X-Api-Key", "key-123"), KeyValue("Accept", "text/plain")))
+    )
+    for {
+      t <- login("鍵 担当", "key@example.com")
+      m <- call(t, Method.POST, "/api/monitors", Some(withKey.asJson)).flatMap(json[MonitorDto])
+      _ = assertEquals(
+        m.config.headers,
+        List(KeyValue("X-Api-Key", SecretHeaders.Mask), KeyValue("Accept", "text/plain"))
+      )
+      kept <- call(t, Method.PUT, s"/api/monitors/${m.id}", Some(m.toReq.copy(description = "変えた").asJson))
+        .flatMap(json[MonitorDto])
+      _ = assertEquals(kept.config.headers.head.value, SecretHeaders.Mask)
+      _ <- e.monitors.config(m.id).map(c => assertEquals(c.map(_.headers.head.value), Some("key-123")))
+      // 伏せた値のまま、新しく作る・ホストを変えるのは拒む
+      fresh <- call(t, Method.POST, "/api/monitors", Some(m.toReq.asJson))
+      _ = assertEquals(fresh.status, Status.BadRequest)
+      moved = m.toReq.copy(config = m.config.copy(url = e.targetUrl.replace("127.0.0.1", "localhost")))
+      again <- call(t, Method.PUT, s"/api/monitors/${m.id}", Some(moved.asJson))
+      _ = assertEquals(again.status, Status.BadRequest)
       _ <- call(t, Method.DELETE, s"/api/monitors/${m.id}")
     } yield ()
   }
@@ -531,10 +566,25 @@ class FlowSpec extends munit.CatsEffectSuite {
       me <- call(a, Method.GET, "/api/me").flatMap(json[MeDto])
       _ = assertEquals(n.config.channelName, "ops")
       _ = assertEquals(n.config.connectedBy, Some(me.id))
+      // API トークンでは、持ち主の stui の連携を使えない（チャンネルの一覧・新しく選ぶ・受信 Webhook を作る）.
+      // 同じチャンネルのまま名前などを変えるのはできる
+      tok <- call(a, Method.POST, "/api/tokens", Some(ApiTokenReq("連携", TokenScope.Write, None).asJson))
+        .flatMap(json[ApiTokenCreated])
+      tc <- bearer(tok.token, Method.GET, "/api/integrations/stui/channels")
+      _ = assertEquals(tc.status, Status.Forbidden)
+      tn <- bearer(tok.token, Method.POST, "/api/notifiers", Some(notifier(devId).copy(name = "開発").asJson))
+      _ = assertEquals(tn.status, Status.Forbidden)
+      th <- bearer(tok.token, Method.POST, "/api/notifiers", Some(notifier(opsId).copy(name = "W", hook = true).asJson))
+      _ = assertEquals(th.status, Status.Forbidden)
+      tr <- bearer(tok.token, Method.PUT, s"/api/notifiers/${n.id}", Some(notifier(opsId).copy(name = "運用").asJson))
+      _ = assertEquals(tr.status, Status.Ok)
       _ = assert(!n.hasSecret, "チャンネルを選んだら秘密の値は使わない")
       _ <- IO(received.clear())
       t <- call(b, Method.POST, s"/api/notifiers/${n.id}/test")
       _ = assertEquals(t.status, Status.NoContent)
+      // 試しの送信は、通知先ごとに10秒に1回まで（DB で数えるので、ノードが何台でも同じ）
+      t2 <- call(a, Method.POST, s"/api/notifiers/${n.id}/test")
+      _ = assertEquals(t2.status, Status.TooManyRequests)
       sent = received.toArray.toList.asInstanceOf[List[(String, Json, Option[String])]]
       _ = assertEquals(sent.map(_._1), List("/api/apps/notify"))
       _ = assertEquals(sent.head._2.hcursor.get[String]("channel"), Right(opsId.toString))
@@ -607,6 +657,32 @@ class FlowSpec extends munit.CatsEffectSuite {
       _ = assertEquals(u3.config.connectedBy, Some(meB.id))
       _ <- call(b, Method.DELETE, s"/api/notifiers/${n.id}")
     } yield ()
+  }
+
+  test("stui が作った受信 Webhook（STUI_URL・STUI_INTERNAL_URL と同じオリジンの /hooks/…）だけを、許可リストの外でも送る") {
+    val e = fixture()
+    val users = new UserStore(e.xa)
+    val link = new StuiLink(
+      Some(sbirds.links.LinkConfig(
+        "stui",
+        "https://stui.example.com",
+        "http://10.0.0.5:8098",
+        "skotare",
+        "x",
+        "read write"
+      )),
+      new IntegrationTokenStore(e.xa),
+      Client.fromHttpApp(fakeSiblings.orNotFound),
+      Some(SecretBox("test-app-secret-0123456789")),
+      apiCfg.publicUrl,
+      new SessionAuth(users, apiCfg)
+    )
+    assert(link.hookClient("http://10.0.0.5:8098/hooks/abc").isDefined)
+    assert(link.hookClient("https://stui.example.com/hooks/abc").isDefined)
+    // 同じホストのほかのポート・hooks 以外のパスは、ふつうの許可リストで確かめる
+    assert(link.hookClient("http://10.0.0.5:9000/hooks/abc").isEmpty)
+    assert(link.hookClient("http://10.0.0.5:8098/api/admin").isEmpty)
+    assert(link.hookClient("http://10.0.0.6:8098/hooks/abc").isEmpty)
   }
 
   test("複数のノードが同時に取っても、同じ監視を2台で確かめない") {

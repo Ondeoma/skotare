@@ -53,16 +53,16 @@ final class OAuthRoutes(users: UserStore, val sessions: SessionAuth, cfg: ApiCon
     override def codeScope(c: OAuthClient, scopes: List[String]): String = tokenScope(scopes)
 
     def consent(req: Request[IO], c: OAuthClient, s: Principal, rs: List[String]): IO[OAuthProvider.Consent] = {
-      val name = Html.escape(c.name)
+      val name = sbirds.oauth.OAuthProvider.escape(c.name)
       val write = rs.contains(TokenScope.Write)
       val items =
         (List(TokenScope.Read -> "監視・障害・通知先・ステータスページを読む") ++
           Option.when(write)(TokenScope.Write -> "監視・通知先・ステータスページを作る・変える・削除する、すぐに確かめる").toList)
-          .map((k, v) => s"<li><code>$k</code> — ${Html.escape(v)}</li>").mkString
+          .map((k, v) => s"<li><code>$k</code> — ${sbirds.oauth.OAuthProvider.escape(v)}</li>").mkString
       IO.pure(OAuthProvider.Consent(
         s"$name との連携",
         s"""<h1>$name との連携</h1>
-           |<p><b>$name</b> が、あなた（${Html.escape(s.user.name)}）の権限で skotare を使います。許可するスコープ:</p>
+           |<p><b>$name</b> が、あなた（${sbirds.oauth.OAuthProvider.escape(s.user.name)}）の権限で skotare を使います。許可するスコープ:</p>
            |<ul class="scopes">$items</ul>
            |<ul class="muted"><li>${if write then "変更は、あなたの名前で行います" else "読み取りだけです（作成・変更・削除はしません）"}</li>
            |<li>設定の「連携しているサービス」から、いつでも連携をやめられます</li></ul>""".stripMargin

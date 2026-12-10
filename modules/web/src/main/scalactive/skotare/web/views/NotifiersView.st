@@ -146,7 +146,8 @@ def empty(s: State) = s.list.mapC(_.isEmpty)
     <table v-else class="list">
       <thead><tr><th>名前</th><th>種類</th><th class="hide-sp">対象</th><th></th></tr></thead>
       <tbody><tr v-for="n in s.list">
-        <td><b>{{ n.name }}</b><span v-if="!n.enabled" class="muted small">（止めています）</span></td>
+        <td><b>{{ n.name }}</b><span v-if="!n.enabled" class="muted small">（止めています）</span>
+          <div v-if="n.lastError.isDefined" class="muted small">送れていない通知: {{ n.lastError.getOrElse("") }}</div></td>
         <td>{{ kindLabel(n) }}</td>
         <td class="hide-sp small">{{ scope(n) }}</td>
         <td class="right nowrap"><button class="small" @click="test(n)">試しに送る</button>

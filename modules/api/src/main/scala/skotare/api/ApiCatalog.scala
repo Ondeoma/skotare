@@ -1,7 +1,25 @@
 package skotare.api
 
+import cats.effect.*
+import io.circe.Json
+import io.circe.syntax.*
+import org.http4s.*
+import org.http4s.circe.CirceEntityCodec.*
+import org.http4s.dsl.io.*
+
 /** REST API の一覧（MCP の list_api_endpoints と GET /api/endpoints）. */
 object ApiCatalog {
+
+  /** GET /api/endpoints（ログインしなくても読める）. */
+  val routes: HttpRoutes[IO] = HttpRoutes.of[IO] {
+    case GET -> Root / "api" / "endpoints" => getEndpoints()
+  }
+
+  private def getEndpoints(): IO[Response[IO]] =
+    Ok(all.map(e =>
+      Json.obj("method" -> e.method.asJson, "path" -> e.path.asJson, "description" -> e.description.asJson)
+    ))
+
   final case class Endpoint(method: String, path: String, description: String)
   private val monitorBody =
     "{name, kind: http|tcp|dns|ping, config: {url, method, headers: [{name, value}], body, expectStatus（例 200-299,301）, " +
@@ -26,13 +44,13 @@ object ApiCatalog {
       "POST",
       "/api/notifiers",
       "通知先を作る {name, kind: stui|skereru|webhook, secret（stui の受信 Webhook の URL・skereru の APIキー・Webhook の URL）, " +
-        "config: {baseUrl（skereru の URL）, from, to: [メール], channelId（stui のチャンネル. 指定すると secret は要らず、呼んだ人の stui との連携で投稿する）}, allMonitors, monitorIds, enabled}"
+        "config: {baseUrl（skereru の URL）, from, to: [メール], channelId（stui のチャンネル. 指定すると secret は要らず、呼んだ人の stui との連携で投稿する. チャンネルを新しく選ぶ・替えるのは画面からだけ）}, allMonitors, monitorIds, enabled}"
     ),
     Endpoint("PUT", "/api/notifiers/{id}", "通知先を変える（secret は変えるときだけ）"),
     Endpoint("DELETE", "/api/notifiers/{id}", "通知先を削除する"),
     Endpoint("POST", "/api/notifiers/{id}/test", "通知先に試しに送る"),
     Endpoint("GET", "/api/integrations", "外部のサービスとの連携（stui）と、自分が連携しているか"),
-    Endpoint("GET", "/api/integrations/stui/channels", "通知先に選べる stui のチャンネル（自分が参加しているもの. stui と連携している必要がある）"),
+    Endpoint("GET", "/api/integrations/stui/channels", "通知先に選べる stui のチャンネル（自分が参加しているもの. stui と連携している必要がある. 画面からだけ）"),
     Endpoint("GET", "/api/pages", "ステータスページの一覧"),
     Endpoint(
       "POST",

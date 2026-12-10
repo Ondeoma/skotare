@@ -5,7 +5,6 @@ import cats.syntax.all.*
 import io.circe.{ACursor, Json}
 import io.circe.syntax.*
 import org.http4s.*
-import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.dsl.Http4sDsl
 import org.http4s.headers.Authorization
 import sbirds.mcp.{McpCaller, McpServer, McpTool}
@@ -358,14 +357,7 @@ final class McpRoutes(api: HttpRoutes[IO], sessions: SessionAuth, publicUrl: Str
   )
 
   // POST /mcp（JSON-RPC）と GET・DELETE /mcp（405）は sbirds.mcp.McpServer
-  lazy val routes: HttpRoutes[IO] = McpServer.routes(host) <+> HttpRoutes.of[IO] {
-    case GET -> Root / "api" / "endpoints" => getEndpoints()
-  }
-
-  private def getEndpoints(): IO[Response[IO]] =
-    Ok(ApiCatalog.all.map(e =>
-      Json.obj("method" -> e.method.asJson, "path" -> e.path.asJson, "description" -> e.description.asJson)
-    ))
+  lazy val routes: HttpRoutes[IO] = McpServer.routes(host)
 
   // ------------------------------------------------------------------ MCP の枠（sbirds.mcp.McpServer）に差し込む、skotare の部分
 

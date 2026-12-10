@@ -3,7 +3,6 @@ package skotare.app
 import sbirds.http.Env.*
 import sbirds.db.*
 import cats.effect.*
-import cats.syntax.all.*
 import skotare.api.*
 import sbirds.auth.OidcConfig
 import sbirds.net.NetGuard
@@ -12,13 +11,12 @@ import scala.concurrent.duration.*
 
 /** 設定は環境変数から読む. */
 object Config {
-  private def hostOf(url: String): Option[String] =
-    scala.util.Try(java.net.URI.create(url).getHost).toOption.flatMap(Option(_)).map(_.toLowerCase)
 
   /** ノードの名前（既定はホスト名. コンテナではコンテナの ID になる）. */
   private def hostName: String = scala.util.Try(java.net.InetAddress.getLocalHost.getHostName).getOrElse("node")
 
-  def load: IO[AppConfig] = IO.fromEither(
+  /** version は配布物の版（画面の client-config と MCP の serverInfo に出す）. */
+  def load(version: String): IO[AppConfig] = IO.fromEither(
     (for {
       dbUrl <- required("DATABASE_URL")
       dbUser <- required("DATABASE_USER")
@@ -52,7 +50,6 @@ object Config {
         case n if n >= 1 && n <= 256 => Right(n)
         case _ => Left("CHECK_CONCURRENCY は 1〜256 にしてください")
       }
-      // 拠点の名前（同じ拠点のノードは同じ名前にする. 例: tokyo・osaka・東京）
       // 待ち受けるアドレス（既定 0.0.0.0. 開発用のログインのときは 127.0.0.1）
       bind <- bindHost(devLogin)
       // OAUTH_CLIENTS: skotare を利用者の権限で使うサービス（scopes は省くと read だけ. 形は sbirds.oauth.OAuthClient.parse）
@@ -62,10 +59,11 @@ object Config {
       // 内部のアドレス（ループバック・プライベート・リンクローカルなど）のうち、監視してよいもの・通知を送ってよいもの
       // （ホスト名・IP アドレス・CIDR をカンマか空白で区切る. 既定は空で、外のアドレスだけ）
       probe <- NetGuard.Policy.allowList(list("PROBE_ALLOW_INTERNAL")).left.map(e => s"PROBE_ALLOW_INTERNAL: $e")
-      // stui との連携先（STUI_URL・STUI_INTERNAL_URL）は管理者が決めた相手なので、通知の宛先として許す
-      notify <- NetGuard.Policy.allowList(
-        list("NOTIFY_ALLOW_INTERNAL") ++ List("STUI_URL", "STUI_INTERNAL_URL").flatMap(opt).flatMap(hostOf)
-      ).left.map(e => s"NOTIFY_ALLOW_INTERNAL: $e")
+      // stui との連携先は許可リストに足さない（stui が作った受信 Webhook の URL だけを、stui を呼ぶクライアントで送る. StuiLink.hookClient）
+      notify <- NetGuard.Policy.allowList(list("NOTIFY_ALLOW_INTERNAL")).left.map(e => s"NOTIFY_ALLOW_INTERNAL: $e")
+      // STUI_URL・STUI_CLIENT_ID・STUI_CLIENT_SECRET（STUI_INTERNAL_URL はサーバーから呼ぶ URL）. 通知先に stui のチャンネルを選べるようにする
+      stui <- sbirds.links.LinkConfig.fromEnv("STUI", "stui", "read write")
+      // 拠点の名前（同じ拠点のノードは同じ名前にする. 例: tokyo・osaka・東京）
       region <- opt("REGION").getOrElse("default") match {
         case r if r.length <= 40 && !r.exists(c => c.isControl || c == '/') => Right(r)
         case _ => Left("REGION は40文字までで、制御文字と / を含めないでください")
@@ -81,12 +79,9 @@ object Config {
         sessionTtl = int("SESSION_DAYS").getOrElse(14).days,
         devLogin = devLogin,
         oauthClients = clients,
-        // STUI_URL・STUI_CLIENT_ID・STUI_CLIENT_SECRET（STUI_INTERNAL_URL はサーバーから呼ぶ URL）. 通知先に stui のチャンネルを選べるようにする
-        stui = (opt("STUI_URL"), opt("STUI_CLIENT_ID"), opt("STUI_CLIENT_SECRET")).mapN((u, id, sec) =>
-          LinkService("stui", u.stripSuffix("/"), id, sec, opt("STUI_INTERNAL_URL").map(_.stripSuffix("/")))
-        ),
-        rateLimit =
-          rate
+        stui = stui,
+        rateLimit = rate,
+        version = version
       ),
       staticDir = opt("STATIC_DIR"),
       appSecret = secret,

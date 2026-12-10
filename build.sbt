@@ -74,7 +74,7 @@ lazy val web = (project in file("modules/web"))
     )
   )
 
-// 監視の確かめ方（HTTP(S)・TCP・DNS・PING. JDK の機能で行う. 宛先の確認は sbirds-lib の net）
+// 監視の確かめ方（HTTP(S) は ember のクライアント（sbirds-lib の net から）、TCP・DNS・PING は JDK の機能. 宛先の確認は sbirds-lib の net）
 lazy val core = (project in file("modules/core"))
   .dependsOn(shared.jvm, libNet)
   .settings(commonTest)

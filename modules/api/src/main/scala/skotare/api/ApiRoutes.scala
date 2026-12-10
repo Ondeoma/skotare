@@ -13,11 +13,11 @@ object ApiRoutes {
             users: UserStore,
             sess: SessionAuth,
             cfg: ApiConfig,
-            monitorRoutes: MonitorRoutes,
+            domain: HttpRoutes[IO],
             push: Option[(sbirds.push.PushStore, sbirds.push.PushService)] = None,
             extra: HttpRoutes[IO] = HttpRoutes.empty[IO]): HttpRoutes[IO] = {
     val rest = new AuthRoutes(oidc, users, sess, cfg).routes <+> new OAuthRoutes(users, sess, cfg).routes <+>
-      monitorRoutes.routes <+> extra <+>
+      ApiCatalog.routes <+> domain <+> extra <+>
       push.fold(HttpRoutes.empty[IO])((store, service) => new PushRoutes(store, service, sess).routes)
     // 本文は MaxBody まで（大きな本文でメモリを使い切らせない. アイコンの 1MB より大きくしておく）. 超えていれば 413
     val all = BodyLimit(MaxBody, ErrorCode.RequestTooLarge)(
@@ -29,4 +29,20 @@ object ApiRoutes {
   }
 
   val MaxBody: Long = 2L * 1024 * 1024
+
+  /** 監視・通知先・ステータスページの入口（MonitorRoutes・NotifierRoutes・PageRoutes）. stui は連携（あれば通知先に使う）. */
+  def domain(monitors: MonitorStore,
+             notifiers: NotifierStore,
+             pages: PageStore,
+             nodes: NodeStore,
+             senders: Senders,
+             box: Option[skotare.auth.SecretBox],
+             sess: SessionAuth,
+             announcer: Announcer,
+             stui: Option[StuiLink],
+             probePolicy: sbirds.net.NetGuard.Policy): HttpRoutes[IO] =
+    new MonitorRoutes(monitors, nodes, senders, box, sess, announcer, probePolicy).routes <+>
+      new NotifierRoutes(notifiers, senders, box, sess, stui).routes <+>
+      new PageRoutes(monitors, pages, sess).routes <+>
+      stui.fold(HttpRoutes.empty[IO])(_.routes)
 }

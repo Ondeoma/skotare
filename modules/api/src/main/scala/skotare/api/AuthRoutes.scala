@@ -24,7 +24,6 @@ final class AuthRoutes(oidc: Option[OidcClient], users: UserStore, val sessions:
   val routes: HttpRoutes[IO] = HttpRoutes.of[IO] {
     case req @ GET -> Root / "auth" / "login" => getAuthLogin(req)
     case req @ GET -> Root / "auth" / "callback" => getAuthCallback(req)
-    case req @ POST -> Root / "auth" / "logout" if !fromScreen(req) => rejectLogoutNotFromScreen(req)
     case req @ POST -> Root / "auth" / "logout" => postAuthLogout(req)
     case req @ POST -> Root / "auth" / "dev-login" if cfg.devLogin && oidc.isEmpty => postAuthDevLogin(req)
     case GET -> Root / "api" / "client-config" => getClientConfig()
@@ -93,16 +92,16 @@ final class AuthRoutes(oidc: Option[OidcClient], users: UserStore, val sessions:
     }
   }
 
-  private def rejectLogoutNotFromScreen(req: Request[IO]): IO[Response[IO]] =
-    err(ErrorCode.LogoutNotFromScreen)
-
+  /** ログアウト（画面からだけ. X-Skotare ヘッダーがなければ断る）. */
   private def postAuthLogout(req: Request[IO]): IO[Response[IO]] =
-    sessions.revoke(req).flatMap {
-      (idToken, c) =>
-        OidcLoginFlow.logoutRedirect(oidc, idToken, cfg.publicUrl + "/", "/login?loggedOut=1").flatMap { to =>
-          Ok(Json.obj("redirect" -> to.asJson)).map(_.addCookie(c))
-        }
-    }
+    if !fromScreen(req) then err(ErrorCode.LogoutNotFromScreen)
+    else
+      sessions.revoke(req).flatMap {
+        (idToken, c) =>
+          OidcLoginFlow.logoutRedirect(oidc, idToken, cfg.publicUrl + "/", "/login?loggedOut=1").flatMap { to =>
+            Ok(Json.obj("redirect" -> to.asJson)).map(_.addCookie(c))
+          }
+      }
 
   private def postAuthDevLogin(req: Request[IO]): IO[Response[IO]] =
     body[Json](req) { j =>
@@ -209,7 +208,7 @@ final class AuthRoutes(oidc: Option[OidcClient], users: UserStore, val sessions:
       sbirds.observe.Metrics.count("skotare.logins", "via" -> idToken.fold("dev")(_ => "oidc"))
 
   private def page(title: String, msg: String, status: Status): IO[Response[IO]] = {
-    val esc = (s: String) => Html.escape(s)
+    val esc = (s: String) => sbirds.oauth.OAuthProvider.escape(s)
     IO.pure(TextResponse(
       status,
       s"""<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${esc(
