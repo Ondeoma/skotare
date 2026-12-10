@@ -89,7 +89,9 @@ ha_retry() { for _ in $(seq 1 60); do if out=$("$@" 2>/dev/null); then echo "$ou
 # 開発用のログイン（管理者として）: ha_login [名前]
 ha_login() {
   HA_COOKIE=$(mktemp)
-  curl -sf -c "$HA_COOKIE" -X POST -H 'Content-Type: application/json' -d "{\"name\":\"${1:-HA 試験}\",\"admin\":true}" "$HA_BASE/auth/dev-login" >/dev/null
+  local body
+  body=$(NAME="${1:-HA 試験}" python3 -c 'import json,os; print(json.dumps({"name": os.environ["NAME"], "admin": True}))')
+  curl -sf -c "$HA_COOKIE" -X POST -H 'Content-Type: application/json' -d "$body" "$HA_BASE/auth/dev-login" >/dev/null
 }
 # ログインした状態で API を呼び、応答の本文を出す: ha_api <メソッド> <パス> [JSON]
 # 画面からの要求に見えるよう、Origin と、画面が付ける専用のヘッダー（X-Skuaka など. 確かめないサービスでは無視される）を付ける
