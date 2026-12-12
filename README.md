@@ -104,7 +104,7 @@ DB はすべての拠点から届く場所に置き、冗長にします（DB �
 | `DATABASE_URL` / `DATABASE_USER` / `DATABASE_PASSWORD` | PostgreSQL 14 以降（`jdbc:postgresql://…`） |
 | `DATABASE_POOL_SIZE` | DB の接続の数（既定 `CHECK_CONCURRENCY` + 6） |
 | `PUBLIC_URL` | 公開 URL（`https://` なら Cookie に Secure が付く。通知の本文のリンクにも使う） |
-| `OIDC_ISSUER` / `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` | OIDC。IdP には Redirect URI `${PUBLIC_URL}/auth/callback`、ログアウト後の戻り先 `${PUBLIC_URL}/` を登録する |
+| `OIDC_ISSUER` / `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` | OIDC。IdP には Redirect URI `${PUBLIC_URL}/auth/callback`、ログアウト後の戻り先 `${PUBLIC_URL}/` を登録する。sruru のアプリの設定で `user_update_uri` に `${PUBLIC_URL}/auth/user-events` を登録すると、sruru で使えなくなった人（無効化・グループから外れた・同意の取り消し・削除）を自動で止め、戻したら戻す（1 日 1 回の照らし合わせもある。API トークン・連携のトークンは消さずに断る） |
 | `OIDC_SCOPES` | 要求するスコープ（既定 `openid profile email`） |
 | `OIDC_GROUPS_CLAIM` / `OIDC_ALLOWED_GROUPS` | 所属グループのクレーム名（既定 `groups`）と、ログインを許すグループ（カンマ区切り。OIDC を使うときは必須） |
 | `OIDC_ALLOW_ANY_USER` | `true` なら `OIDC_ALLOWED_GROUPS` なしで IdP のだれでもログインできる（監視を通して内部のネットワークを調べられるので、IdP を自分の組織に限るときだけ） |

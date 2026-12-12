@@ -1,6 +1,7 @@
 package skotare.api
 
 import sbirds.shared.SafePath
+import sbirds.devidp.FakeIdp
 import sbirds.db.*
 import cats.effect.*
 import cats.syntax.all.*
@@ -19,6 +20,7 @@ import sbirds.links.IntegrationTokenStore
 import skotare.auth.SecretBox
 import skotare.db.*
 import doobie.implicits.*
+import doobie.postgres.implicits.*
 import sbirds.devidp.DevIdp
 import skotare.shared.*
 
@@ -1156,6 +1158,106 @@ class FlowSpec extends munit.CatsEffectSuite {
         "skotare_oauth_csrf" -> csrf
       ))
       _ = assertEquals(location(dn).params.get("error"), Some("access_denied"))
+    } yield ()
+  }
+
+  // ---------------------------------------------------------------- IdP（sruru）で使えなくなった人を止める
+
+  private def subOf(id: UUID): IO[String] =
+    sql"select sub from app_user where id = $id".query[String].unique.transact(fixture().xa)
+
+  private def meOf(t: String): IO[MeDto] = call(t, Method.GET, "/api/me").flatMap(json[MeDto])
+
+  test("IdP で止めると、セッションが消え、API トークン・連携のトークン（refresh token も）・MCP を断る. 戻すとそのまま使え、ログインでも戻る") {
+    val e = fixture()
+    val users = new UserStore(e.xa)
+    val h = new IdpUserEvents(users)
+    for {
+      c <- login("外す 三郎", "hazusu@idp.example.com")
+      cme <- meOf(c)
+      sub <- subOf(cme.id)
+      tok <- call(c, Method.POST, "/api/tokens", Some(ApiTokenReq("x", TokenScope.Write, None).asJson))
+        .flatMap(json[ApiTokenCreated])
+      code <- authorize(c, "read write")
+      g <- exchange(code)
+      at = g.hcursor.get[String]("access_token").getOrElse(fail(g.noSpaces))
+      rt = g.hcursor.get[String]("refresh_token").getOrElse(fail(g.noSpaces))
+      _ <- h.revoked(sub, "access_removed")
+      _ <- h.revoked(sub, "disabled") // 何度呼ばれても同じ（最初の時刻を残し、理由は新しいもの）
+      row <- sql"select idp_revoked_at is not null, idp_revoked_reason from app_user where id = ${cme.id}"
+        .query[(Boolean, Option[String])].unique.transact(e.xa)
+      _ = assertEquals(row, (true, Some("disabled")))
+      n <- sql"select count(*) from session where user_id = ${cme.id}".query[Long].unique.transact(e.xa)
+      _ = assertEquals(n, 0L)
+      s1 <- call(c, Method.GET, "/api/me")
+      s2 <- bearer(tok.token, Method.GET, "/api/me")
+      s3 <- bearer(at, Method.GET, "/api/me")
+      s4 <- mcp(tok.token, "tools/list")
+      _ = assertEquals(List(s1, s2, s3, s4).map(_.status), List.fill(4)(Status.Unauthorized))
+      s5 <- token("grant_type" -> "refresh_token", "refresh_token" -> rt)()
+      _ = assertEquals(s5.status, Status.BadRequest)
+      subs <- users.pushSubscribers
+      _ = assert(!subs.contains(cme.id))
+      // 戻す: トークンは消していないので、そのまま使える
+      _ <- h.restored(sub)
+      _ <- h.restored(sub)
+      r1 <- bearer(tok.token, Method.GET, "/api/me")
+      r2 <- bearer(at, Method.GET, "/api/me")
+      _ = assertEquals(List(r1, r2).map(_.status), List(Status.Ok, Status.Ok))
+      r3 <- token("grant_type" -> "refresh_token", "refresh_token" -> rt)()
+      _ = assertEquals(r3.status, Status.Ok)
+      // ログインできたら戻る
+      _ <- h.revoked(sub, "consent_revoked")
+      c2 <- login("外す 三郎", "hazusu@idp.example.com")
+      r4 <- call(c2, Method.GET, "/api/me")
+      _ = assertEquals(r4.status, Status.Ok)
+      // 知らない sub は何もしない
+      _ <- h.revoked(s"nobody-${UUID.randomUUID()}", "deleted")
+      _ <- h.restored(s"nobody-${UUID.randomUUID()}")
+    } yield ()
+  }
+
+  test("IdP で戻しても、管理者が無効にした人は無効のまま") {
+    val e = fixture()
+    val users = new UserStore(e.xa)
+    val h = new IdpUserEvents(users)
+    for {
+      c <- login("無効 四郎", "mukou@idp2.example.com")
+      cme <- meOf(c)
+      sub <- subOf(cme.id)
+      _ <- sql"update app_user set disabled = true where id = ${cme.id}".update.run.transact(e.xa)
+      _ <- h.revoked(sub, "disabled")
+      _ <- h.restored(sub)
+      u <- users.find(cme.id)
+      _ = assertEquals(u.map(x => (x.disabled, x.idpRevoked)), Some((true, false)))
+      subs <- users.oidcSubs
+      _ = assert(subs.contains(sub))
+    } yield ()
+  }
+
+  test("/auth/user-events: 署名の合う知らせで止め・戻す. 偽の JWT は 401") {
+    val e = fixture()
+    val h = new IdpUserEvents(new UserStore(e.xa))
+    for {
+      oidc <- FakeIdp.oidc
+      app = sbirds.http.UserEventRoutes(oidc, h).orNotFound
+      c <- login("知らせ 五郎", "shirase@idp3.example.com")
+      cme <- meOf(c)
+      sub <- subOf(cme.id)
+      tok <- call(c, Method.POST, "/api/tokens", Some(ApiTokenReq("x", TokenScope.Write, None).asJson))
+        .flatMap(json[ApiTokenCreated])
+      fake <- app.run(FakeIdp.post(FakeIdp.revoked(sub, forged = true)))
+      _ = assertEquals(fake.status, Status.Unauthorized)
+      r0 <- bearer(tok.token, Method.GET, "/api/me")
+      _ = assertEquals(r0.status, Status.Ok)
+      ok <- app.run(FakeIdp.post(FakeIdp.revoked(sub, "deleted")))
+      _ = assertEquals(ok.status, Status.NoContent)
+      r1 <- bearer(tok.token, Method.GET, "/api/me")
+      _ = assertEquals(r1.status, Status.Unauthorized)
+      back <- app.run(FakeIdp.post(FakeIdp.updated(sub)))
+      _ = assertEquals(back.status, Status.NoContent)
+      r2 <- bearer(tok.token, Method.GET, "/api/me")
+      _ = assertEquals(r2.status, Status.Ok)
     } yield ()
   }
 }

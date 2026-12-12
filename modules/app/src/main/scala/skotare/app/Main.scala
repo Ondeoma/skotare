@@ -9,14 +9,14 @@ import org.http4s.*
 import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.ember.server.EmberServerBuilder
 import skotare.api.*
-import sbirds.auth.{OidcClient, OidcConfig}
+import sbirds.auth.{IdpDirectory, OidcClient, OidcConfig}
 import sbirds.links.IntegrationTokenStore
 import skotare.auth.SecretBox
 import skotare.db.*
 import sbirds.observe.{HttpClientTelemetry, HttpTelemetry, Log, Metrics, RumRoutes, Telemetry}
 import sbirds.push.{PushService, PushStore}
 import skotare.core.ErrorCode
-import sbirds.http.{Errors, Health, SecurityHeaders, Spa}
+import sbirds.http.{Errors, Health, SecurityHeaders, Spa, UserEventRoutes, UserReconciler}
 
 import scala.concurrent.duration.*
 
@@ -97,6 +97,9 @@ object Main extends IOApp.Simple {
           Some(lock)
         )
         _ <- purgeLoop(users, lock).background
+        // IdP（sruru）で使えなくなった人を止める（知らせの受け口と、取りこぼしの保険の 1 日 1 回の照らし合わせ. OIDC のときだけ）
+        idpEvents = new IdpUserEvents(users)
+        _ <- UserReconciler.optional(oidc, http, lock, idpEvents)(users.oidcSubs).background
         _ <- worker.run.background
         web <- Resource.eval(cfg.staticDir.traverse(spa(_, sess.appNames)))
         domain = ApiRoutes.domain(
@@ -111,7 +114,9 @@ object Main extends IOApp.Simple {
           Some(stui),
           cfg.probePolicy
         )
-        all = ApiRoutes(oidc, users, sess, cfg.api, domain, Some(pushStore -> push)) <+>
+        // 受け口はログインを求める認証より前に（sruru からの要求. 署名付きの JWT で確かめる）
+        all = UserEventRoutes.optional(oidc, idpEvents) <+>
+          ApiRoutes(oidc, users, sess, cfg.api, domain, Some(pushStore -> push)) <+>
           Health.routes(Database.ping(xa)) <+> RumRoutes.routes <+> web.getOrElse(HttpRoutes.empty[IO])
         // セキュリティのヘッダーは、見つからない 404・内部エラーの 500 にも付ける
         httpApp <- HttpTelemetry(
