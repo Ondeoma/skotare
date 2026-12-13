@@ -57,10 +57,12 @@ final class MonitorRoutes(monitors: MonitorStore,
   private def postMonitors(req: Request[IO]): IO[Response[IO]] =
     authed(req)(u =>
       body[MonitorReq](req)(r =>
-        valid(validMonitor(r).flatMap(withBasic(_, None)))(m =>
-          changedMonitors(monitors.create(m, u.id)).flatTap(_ =>
-            Metrics.count("skotare.monitors.created", "kind" -> m.kind)
-          ).flatMap(Created(_))
+        IO(UUID.randomUUID()).flatMap(id =>
+          valid(validMonitor(r).flatMap(stored(id, _, None)))(m =>
+            changedMonitors(monitors.create(id, m, u.id)).flatTap(_ =>
+              Metrics.count("skotare.monitors.created", "kind" -> m.kind)
+            ).flatMap(Created(_))
+          )
         )
       )
     )
@@ -70,9 +72,12 @@ final class MonitorRoutes(monitors: MonitorStore,
     authed(req)(u =>
       body[MonitorReq](req)(r =>
         // 変える途中の監視を試すときは、id で今の設定を渡すと、保存したパスワード・ヘッダーの値を使える（同じオリジンのときだけ）
-        uuidParam(req, "id").flatTraverse(monitors.config).flatMap(cur =>
-          valid(validMonitor(r).flatMap(withBasic(_, cur)).flatMap(m =>
-            BasicAuth.credentials(box, m.config).map(m -> _)
+        // （秘密の値の文脈は監視の ID. 今の設定が無ければ、その場で決めた ID で暗号化して開く）
+        (uuidParam(req, "id").flatTraverse(i => monitors.config(i).map(_.map(i -> _))), IO(UUID.randomUUID())).mapN(
+          (found, fresh) => (found.fold(fresh)(_._1), found.map(_._2))
+        ).flatMap((id, cur) =>
+          valid(validMonitor(r).flatMap(withBasic(id, _, cur)).flatMap(m =>
+            MonitorSecrets.credentials(box, id, m.config).map(m -> _)
           ))((m, basic) =>
             testLimit(u.id)(
               Telemetry.span("monitor.test", "monitor.kind" -> m.kind)(Probe.run(
@@ -98,7 +103,7 @@ final class MonitorRoutes(monitors: MonitorStore,
     authed(req)(_ =>
       body[MonitorReq](req)(r =>
         monitors.config(id).flatMap(cur =>
-          valid(validMonitor(r).flatMap(withBasic(_, cur)))(m =>
+          valid(validMonitor(r).flatMap(stored(id, _, cur)))(m =>
             changedMonitors(monitors.update(
               id,
               m,
@@ -147,9 +152,13 @@ final class MonitorRoutes(monitors: MonitorStore,
       else scala.util.Try(java.util.regex.Pattern.compile(cfg.bodyRegex)).toEither.left.map(_ => "本文の正規表現が正しくありません")
     } yield r.copy(name = name, config = cfg)
 
-  /** BASIC 認証のパスワード・伏せたヘッダーの値を保存する形にする（current は今の設定）. */
-  private def withBasic(r: MonitorReq, current: Option[MonitorConfig]): Either[String, MonitorReq] =
-    BasicAuth.prepare(box, r.kind, r.config, current).map(c => r.copy(config = c))
+  /** BASIC 認証のパスワードを暗号化し、伏せたヘッダーの値を戻す（使う形. current は今の保存する形の設定）. */
+  private def withBasic(id: UUID, r: MonitorReq, current: Option[MonitorConfig]): Either[String, MonitorReq] =
+    MonitorSecrets.prepare(box, id, r.kind, r.config, current).map(c => r.copy(config = c))
+
+  /** 保存する形にする（withBasic のうえで、秘密のヘッダーの値を暗号化する）. */
+  private def stored(id: UUID, r: MonitorReq, current: Option[MonitorConfig]): Either[String, MonitorReq] =
+    withBasic(id, r, current).flatMap(m => MonitorSecrets.seal(box, id, m.config, current).map(c => m.copy(config = c)))
 
   // ------------------------------------------------------------------ 覚えておくもの・上限
 

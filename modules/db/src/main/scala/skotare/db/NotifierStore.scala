@@ -61,19 +61,20 @@ final class NotifierStore(xa: Transactor[IO]) extends TxStore(xa) {
   def find(id: UUID): IO[Option[NotifierRow]] = tx(findC(id))
   private def findC(id: UUID) = (fr"select" ++ cols ++ fr"where n.id = $id").query[Raw].option.map(_.map(row))
 
-  /** 作る・変える（secret が None なら今の秘密の値のまま）. */
-  def save(id: Option[UUID], r: NotifierReq, secret: Option[String]): IO[Option[NotifierRow]] = tx {
-    val nid = id.getOrElse(UUID.randomUUID())
-    val write = id match {
-      case None =>
+  /**
+   * 作る（create）・変える（secret が None なら今の秘密の値のまま）. 作るときの ID は呼ぶ側で決める
+   * （秘密の値の暗号化の文脈に使うため）.
+   */
+  def save(nid: UUID, create: Boolean, r: NotifierReq, secret: Option[String]): IO[Option[NotifierRow]] = tx {
+    val write =
+      if create then
         sql"""insert into notifier (id, name, kind, config, secret, all_monitors, enabled)
               values ($nid, ${r.name}, ${r.kind}, ${r.config.asJson}, ${secret.getOrElse(
             ""
           )}, ${r.allMonitors}, ${r.enabled})""".update.run
-      case Some(_) =>
+      else
         (fr"update notifier set name = ${r.name}, kind = ${r.kind}, config = ${r.config.asJson}, all_monitors = ${r.allMonitors}, enabled = ${r.enabled}" ++
           secret.fold(fr"")(s => fr", secret = $s") ++ fr"where id = $nid").update.run
-    }
     write.flatMap {
       case 0 => none[NotifierRow].pure[ConnectionIO]
       case _ =>

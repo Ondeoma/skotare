@@ -38,9 +38,11 @@ final class NotifierRoutes(notifiers: NotifierStore,
   private def postNotifiers(req: Request[IO]): IO[Response[IO]] =
     authedFrom(req)((u, screen) =>
       body[NotifierReq](req)(r =>
-        prepare(u, screen, None, r).flatMap(done(_)((n, s) =>
-          notifiers.save(None, n, s).flatMap(x => Created(x.get.dto))
-        ))
+        IO(UUID.randomUUID()).flatMap(id =>
+          prepare(u, screen, id, None, r).flatMap(done(_)((n, s) =>
+            notifiers.save(id, create = true, n, s).flatMap(x => Created(x.get.dto))
+          ))
+        )
       )
     )
 
@@ -49,8 +51,8 @@ final class NotifierRoutes(notifiers: NotifierStore,
       notifiers.find(id).flatMap {
         case None => err(ErrorCode.NotifierNotFound)
         case cur => body[NotifierReq](req)(r =>
-            prepare(u, screen, cur, r).flatMap(done(_)((n, s) =>
-              notifiers.save(Some(id), n, s).flatMap(_.fold(err(ErrorCode.NotifierNotFound))(x =>
+            prepare(u, screen, id, cur, r).flatMap(done(_)((n, s) =>
+              notifiers.save(id, create = false, n, s).flatMap(_.fold(err(ErrorCode.NotifierNotFound))(x =>
                 dropHook(u, cur, Some(x.config)) *> Ok(x.dto)
               ))
             ))
@@ -94,7 +96,8 @@ final class NotifierRoutes(notifiers: NotifierStore,
    * 通知先の入力を確かめ、秘密の値を暗号化する（None なら今のまま）. current は変える前の通知先（作るときは None）.
    * 種類や skereru の URL を変えるときは、秘密の値を入れ直してもらう（今の API キー・URL を別の送り先へ送らせないため）.
    */
-  private def validNotifier(r: NotifierReq,
+  private def validNotifier(id: UUID,
+                            r: NotifierReq,
                             current: Option[NotifierRow]): Either[String, (NotifierReq, Option[String])] = {
     val secret = r.secret.map(_.trim).filter(_.nonEmpty)
     for {
@@ -104,12 +107,13 @@ final class NotifierRoutes(notifiers: NotifierStore,
       // stui のチャンネル: トークンで投稿するなら秘密の値は使わない（前の受信 Webhook の URL は消す）. 投稿する人・作る Webhook は prepare で決める
       stuiCh = r.kind == NotifierKind.Stui && r.config.channelId.isDefined
       res <- if stuiCh then Right((NotifierConfig(channelId = r.config.channelId), Option.unless(r.hook)("")))
-      else secretNotifier(r, current, secret)
+      else secretNotifier(id, r, current, secret)
     } yield (r.copy(name = name, config = res._1, secret = None), res._2)
   }
 
   /** 秘密の値（受信 Webhook の URL・skereru の API キー・Webhook の URL）で送る通知先. */
-  private def secretNotifier(r: NotifierReq,
+  private def secretNotifier(id: UUID,
+                             r: NotifierReq,
                              current: Option[NotifierRow],
                              secret: Option[String]): Either[String, (NotifierConfig, Option[String])] =
     for {
@@ -130,7 +134,7 @@ final class NotifierRoutes(notifiers: NotifierStore,
         if current.isEmpty then s"${NotifierKind.secretLabel(r.kind)}を入れてください"
         else s"種類や送り先を変えるときは、${NotifierKind.secretLabel(r.kind)}も入れ直してください"
       )
-      enc <- secret.traverse(s => box.toRight(NotifierRoutes.NoSecret).map(_.encrypt(s)))
+      enc <- secret.traverse(s => box.toRight(NotifierRoutes.NoSecret).map(_.encrypt(s, SecretBox.notifier(id))))
     } yield (cfg, enc)
 
   /**
@@ -139,13 +143,14 @@ final class NotifierRoutes(notifiers: NotifierStore,
    */
   private def prepare(u: User,
                       screen: Boolean,
+                      id: UUID,
                       current: Option[NotifierRow],
                       r: NotifierReq): IO[Either[AppError, (NotifierReq, Option[String])]] =
-    validNotifier(r, current) match {
+    validNotifier(id, r, current) match {
       case Left(e) => IO.pure(Left(invalid(e)))
       case Right((n, enc)) => n.config.channelId match {
           case None => IO.pure(Right((n, enc)))
-          case Some(ch) if r.hook => stuiHook(u, screen, current, n, ch)
+          case Some(ch) if r.hook => stuiHook(u, screen, id, current, n, ch)
           case Some(_) => stuiOwner(u, screen, current, n).map(_.map(_ -> enc))
         }
     }
@@ -162,6 +167,7 @@ final class NotifierRoutes(notifiers: NotifierStore,
    */
   private def stuiHook(u: User,
                        screen: Boolean,
+                       id: UUID,
                        current: Option[NotifierRow],
                        n: NotifierReq,
                        ch: UUID): IO[Either[AppError, (NotifierReq, Option[String])]] =
@@ -187,7 +193,7 @@ final class NotifierRoutes(notifiers: NotifierStore,
                             n.copy(config =
                               NotifierConfig(channelId = Some(ch), channelName = c.name, hookId = Some(hookId))
                             ),
-                            Some(b.encrypt(url))
+                            Some(b.encrypt(url, SecretBox.notifier(id)))
                           )
                       ))
                   }

@@ -31,6 +31,10 @@
   その URL を秘密の値として保存して送る。同じチャンネルのままなら作り直さず、通知先を消す・送り方を替えるときに作った Webhook を消す（消した人が管理者のときだけ消せる）
 - stui の受信 Webhook・skereru・Webhook: 暗号化した秘密の値（URL・API キー）で送る
 
+秘密の値（`notifier.secret`・`integration_token.token_enc`・`monitor.config` の `basicSecret` と秘密のヘッダーの値）は、
+sbirds-lib の `SecretBox`（v2. 鍵は `APP_SECRET`、前の鍵は `APP_SECRET_PREVIOUS`）で暗号化し、表・列・行の ID を文脈（AAD）にする。
+起動のときに 1 台だけが、前の形式・前の鍵の値を今の鍵の v2 に書き直す（列は lib の `SecretRewrap`、`monitor.config` の JSON の中は `MonitorSecrets.rewriteAll`）。
+
 ## 拠点の健全性（skotare 側の故障と、監視先の故障を分ける）
 
 どれか1つのノードが15秒ごとに（`pg_try_advisory_xact_lock` で1台に絞る）、拠点ごとに判定する（`core` の `Judge.regions`）。

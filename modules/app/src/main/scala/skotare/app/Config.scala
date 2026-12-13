@@ -3,6 +3,7 @@ package skotare.app
 import sbirds.http.Env.*
 import sbirds.db.*
 import cats.effect.*
+import cats.syntax.all.*
 import skotare.api.*
 import sbirds.auth.OidcConfig
 import sbirds.net.NetGuard
@@ -42,10 +43,8 @@ object Config {
         case _ => Left("OIDC_ISSUER・OIDC_CLIENT_ID・OIDC_CLIENT_SECRET を設定してください（開発中は DEV_LOGIN=true で省略できます）")
       }
       rate <- sbirds.http.RateLimitConfig.fromEnv()
-      secret <- opt("APP_SECRET") match {
-        case Some(s) if s.length < 16 => Left("APP_SECRET は16文字以上にしてください")
-        case s => Right(s)
-      }
+      // 省けるのは、APP_SECRET を使う機能（通知先・BASIC 認証・秘密のヘッダー・stui との連携）を使わないときだけ. あれば 32 文字以上
+      secret <- opt("APP_SECRET").traverse(sbirds.auth.SecretBox.checkSecret(_))
       conc <- int("CHECK_CONCURRENCY").getOrElse(16) match {
         case n if n >= 1 && n <= 256 => Right(n)
         case _ => Left("CHECK_CONCURRENCY は 1〜256 にしてください")

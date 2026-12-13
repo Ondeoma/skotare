@@ -90,7 +90,8 @@ final case class KeyValue(name: String, value: String) derives Encoder.AsObject,
  *  - http: url・method・headers・body・expectStatus（例 200-299,301）・bodyContains・bodyNotContains・bodyRegex・followRedirects・
  *    certExpiryDays（証明書の残りがこの日数を切ったら失敗. 0 なら見ない）・
  *    basicUser・basicPassword（BASIC 認証. パスワードは入力のときだけ使い、サーバーは basicSecret に暗号化して残す.
- *    basicSecret はサーバーだけが扱い、画面・API には返さない. 認証の情報は URL と同じオリジンにだけ送る）
+ *    basicSecret はサーバーだけが扱い、画面・API には返さない. 認証の情報は URL と同じオリジンにだけ送る）.
+ *    秘密のヘッダー（SecretHeaders）の値は、DB の中では暗号化して持つ（サーバーの MonitorSecrets）
  *  - tcp: host・port
  *  - dns: host（引く名前）・recordType（A・AAAA・CNAME・MX・TXT・NS）・dnsServer（空ならシステムの設定）・expect（答えに含まれるべき値. 空なら引けるかだけ）
  *  - ping: host

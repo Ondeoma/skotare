@@ -75,9 +75,9 @@ final class Worker(monitors: MonitorStore,
   def check(m: DueMonitor): IO[Unit] =
     Telemetry.span("monitor.check", "monitor.kind" -> m.kind, "monitor.name" -> m.name, "region" -> m.region) {
       for {
-        r <- BasicAuth.credentials(box, m.config).fold(
+        r <- MonitorSecrets.forProbe(box, m.id, m.config).fold(
           e => IO.pure(ProbeResult(false, None, e)),
-          basic => Probe.run(m.kind, m.config, m.timeoutMs.millis, cfg.probePolicy, basic)
+          (c, basic) => Probe.run(m.kind, c, m.timeoutMs.millis, cfg.probePolicy, basic)
         )
         at <- IO.realTimeInstant
         _ <- Metrics.count(

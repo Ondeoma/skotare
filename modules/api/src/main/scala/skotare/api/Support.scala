@@ -22,8 +22,8 @@ final case class ApiConfig(cookieSecure: Boolean,
 /** APP_SECRET が要る操作の文言. */
 object AppSecret {
 
-  /** 「{what}には APP_SECRET（16文字以上）を設定してください」. */
-  def required(what: String): String = s"${what}には APP_SECRET（16文字以上）を設定してください"
+  /** 「{what}には APP_SECRET（32文字以上）を設定してください」. */
+  def required(what: String): String = s"${what}には APP_SECRET（32文字以上）を設定してください"
 }
 
 /** skotare を利用者の権限で使う外部のサービス（OAuth のクライアント. 環境変数 OAUTH_CLIENTS）. scopes はこのクライアントに許すスコープ. */

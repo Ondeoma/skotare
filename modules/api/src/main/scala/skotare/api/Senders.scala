@@ -42,7 +42,7 @@ final class Senders(http: Client[IO], box: Option[SecretBox], val publicUrl: Str
     else
       box.toRight(
         "APP_SECRET が設定されていないため、通知先の秘密の値を読めません"
-      ).flatMap(_.decrypt(n.secret).toRight("秘密の値を読めません（APP_SECRET を変えましたか？）"))
+      ).flatMap(_.decrypt(n.secret, SecretBox.notifier(n.id)).toRight("秘密の値を読めません（APP_SECRET を変えましたか？）"))
 
   private def post(uri: String, body: Json, auth: Option[String] = None, client: Client[IO] = http): IO[Unit] =
     IO.fromEither(Uri.fromString(uri).left.map(_ => new IllegalArgumentException("URL が正しくありません"))).flatMap { u =>

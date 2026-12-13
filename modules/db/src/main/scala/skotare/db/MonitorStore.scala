@@ -174,12 +174,20 @@ final class MonitorStore(xa: Transactor[IO]) extends TxStore(xa) {
 
   private def findC(id: UUID): ConnectionIO[Option[MonitorDto]] = listC(Some(List(id))).map(_.headOption)
 
-  /** 保存してある設定（暗号化したパスワードを含む. サーバーの中だけで使う）. */
+  /** 保存してある設定（暗号化したパスワード・ヘッダーの値を含む. サーバーの中だけで使う）. */
   def config(id: UUID): IO[Option[MonitorConfig]] =
     tx(sql"select config from monitor where id = $id".query[Json].option).map(_.flatMap(_.as[MonitorConfig].toOption))
 
-  def create(r: MonitorReq, by: UUID): IO[MonitorDto] = tx {
-    val id = UUID.randomUUID()
+  /** 秘密の書き直しに使う: ID の順に、after より後の n 件の設定（そのままの JSON）. */
+  def configsAfter(after: UUID, n: Int): IO[List[(UUID, Json)]] =
+    tx(sql"select id, config from monitor where id > $after order by id limit $n".query[(UUID, Json)].to[List])
+
+  /** 秘密の書き直しに使う: 設定が before のままなら after にする（読んだあとに変えられていたら触らない）. 状態は変えない. */
+  def replaceConfig(id: UUID, before: Json, after: MonitorConfig): IO[Boolean] =
+    tx(sql"update monitor set config = ${after.asJson} where id = $id and config = $before".update.run.map(_ > 0))
+
+  /** 作る. id は呼ぶ側で決める（秘密の値の暗号化の文脈に使うため）. */
+  def create(id: UUID, r: MonitorReq, by: UUID): IO[MonitorDto] = tx {
     val st = if r.enabled then MonStatus.Pending else MonStatus.Paused
     sql"""insert into monitor (id, name, kind, config, interval_sec, timeout_ms, retries, enabled, description, status, created_by, canary, confirm_regions)
           values ($id, ${r.name}, ${r.kind}, ${r.config.asJson}, ${r.intervalSec}, ${r.timeoutMs}, ${r.retries}, ${r.enabled}, ${r.description}, $st, $by,

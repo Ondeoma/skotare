@@ -116,7 +116,8 @@ DB はすべての拠点から届く場所に置き、冗長にします（DB �
 | `CHECK_CONCURRENCY` | 1台で同時に確かめる数（既定 16、1〜256） |
 | `PROBE_ALLOW_INTERNAL` | 監視してよい内部のアドレス（ホスト名・IP アドレス・CIDR をカンマか空白で区切る。例 `10.1.0.0/16,intra.example.internal`）。既定は空で、内部のアドレス（ループバック・プライベート・リンクローカル〈クラウドのメタデータ〉など）は監視できない。ホスト名は完全一致で、名前を引いた結果は確かめない |
 | `NOTIFY_ALLOW_INTERNAL` | 通知（Webhook・stui の受信 Webhook・skereru の URL）を送ってよい内部のアドレス（書き方は `PROBE_ALLOW_INTERNAL` と同じ）。既定は空。stui が作った受信 Webhook（`STUI_URL`・`STUI_INTERNAL_URL` と同じオリジンの `/hooks/…`）だけは書かなくても送る |
-| `APP_SECRET` | 秘密の値（通知先の stui の受信 Webhook の URL・skereru の APIキー・Webhook の URL、監視の BASIC 認証のパスワード、stui との連携のトークン）を暗号化する鍵（16文字以上。全ノードで同じ値にする。通知先・BASIC 認証・stui との連携を使うときは必須） |
+| `APP_SECRET` | 秘密の値（通知先の stui の受信 Webhook の URL・skereru の APIキー・Webhook の URL、監視の BASIC 認証のパスワードと秘密のヘッダーの値、stui との連携のトークン）を暗号化する鍵（32文字以上の乱数。`openssl rand -base64 48` など。全ノードで同じ値にする。通知先・BASIC 認証・秘密のヘッダー・stui との連携を使うときは必須） |
+| `APP_SECRET_PREVIOUS` | 前の `APP_SECRET`（入れ替えのときだけ。カンマ区切りで複数可）。読むときだけ使い、起動のときに今の鍵で書き直す。ログに `[secret-rewrap]`・`[skotare] 監視の設定の秘密の書き直し` が出て書き直しが済んだら外す |
 | `STUI_URL`・`STUI_CLIENT_ID`・`STUI_CLIENT_SECRET`・`STUI_INTERNAL_URL` | stui との連携（通知先に stui のチャンネルを選ぶ）。stui の `OAUTH_CLIENTS` に skotare を登録し（`redirectUri` は `{PUBLIC_URL}/api/integrations/stui/callback`、`scopes` は `["read","write"]`）、その id・secret を入れる（3つとも書くか、どれも書かない）。`STUI_INTERNAL_URL` はサーバーから stui を呼ぶ内側の URL（省くと `STUI_URL`） |
 | `OAUTH_CLIENTS` | skotare を利用者の権限で使うサービス（OAuth のクライアント）。`[{"id":"skakapo","secret":"…（16文字以上）","redirectUri":"https://…/api/connections/callback","name":"skakapo","scopes":["read","write"]}]`（`scopes` を省くと `read` だけ） |
 | `RATE_LIMIT_AUTH` / `RATE_LIMIT_PUBLIC` | IP ごとの1分あたりの回数の上限。ログインと OAuth の認可の画面（`/auth/…`・`/oauth/authorize`、既定 20）と、OAuth のトークンの発行・失効（`/oauth/token`・`/oauth/revoke`）・ステータスページ（`/api/public/…`）（既定 120）。0 で制限しない |
@@ -163,9 +164,10 @@ skotare は、同じ技術で作っている兄弟プロジェクト（[stui](ht
 - 無効にしたユーザーと、ログアウトした端末にはプッシュ通知を送りません
 - ホスト名は英数字・`.`・`-`（と IP アドレス）だけを受け付け、`ping` はシェルを通さずに引数で渡します。ヘッダーに改行は入れられません
 - 通知先の秘密の値は `APP_SECRET` の鍵で暗号化して保存し、画面・API には返しません。種類や送り先を変えるときは入れ直してもらいます
+  （暗号文は行ごと・列ごとの文脈に結び付けてあり、ほかの行に写しても開けません。前の形式の値は起動のときに今の形式に書き直します）
 - 通知先に stui のチャンネルを新しく選ぶ・替える操作と、チャンネルの一覧は画面からだけ受け付けます（API トークン・OAuth で連携したアプリに、持ち主の stui との連携を使わせない）
 - 監視・通知先・ページの名前に改行などの制御文字は入れられません（通知の見出し・ログの行を偽らせない）
-- 監視の設定（送るヘッダー・本文を含む）は、ログインした人と API トークン（参照のみを含む）から見えます。ただし認証の値らしいヘッダー（`Authorization`・`Cookie`・`…-Key`・`…-Token` など）の値は伏せて返します（DB には平文で残ります）。伏せたまま保存すると今の値を使い、URL のオリジンを変えたら入れ直してもらいます。監視先の認証に使う値は、監視専用の権限の小さいものにしてください
+- 監視の設定（送るヘッダー・本文を含む）は、ログインした人と API トークン（参照のみを含む）から見えます。ただし認証の値らしいヘッダー（`Authorization`・`Cookie`・`…-Key`・`…-Token` など）の値は伏せて返し、DB の中でも `APP_SECRET` の鍵で暗号化して持ちます（`APP_SECRET` が無いと、そのヘッダーは保存できません）。伏せたまま保存すると今の値を使い、URL のオリジンを変えたら入れ直してもらいます。監視先の認証に使う値は、監視専用の権限の小さいものにしてください
 - 本文の正規表現は200文字まで、照合は本文の先頭 64KB に 0.5 秒までにしています（時間のかかる正規表現でサーバーを止めさせない）
 - ログインは state をブラウザの Cookie にも結び付けて確かめます（ログイン CSRF 対策）。開発用のログイン（`DEV_LOGIN`）のときは 127.0.0.1 でだけ待ち受けます
 - ステータスページは監視の URL・ホスト・エラーの詳細・障害の原因を出しません。名前は「ページでの名前」を出し、付けていない監視は監視の名前をそのまま出します（内部の名前を付けた監視には、ページでの名前を付けてください）

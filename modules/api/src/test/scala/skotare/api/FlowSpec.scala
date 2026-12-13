@@ -16,11 +16,13 @@ import org.http4s.headers.{`WWW-Authenticate`, Authorization, Cookie, Location}
 import org.http4s.implicits.*
 import org.typelevel.ci.CIString
 import sbirds.auth.{OidcClient, OidcConfig}
+import sbirds.http.SecretRewrap
 import sbirds.links.IntegrationTokenStore
 import skotare.auth.SecretBox
 import skotare.db.*
 import doobie.implicits.*
 import doobie.postgres.implicits.*
+import doobie.postgres.circe.jsonb.implicits.*
 import sbirds.devidp.DevIdp
 import skotare.shared.*
 
@@ -57,6 +59,23 @@ class FlowSpec extends munit.CatsEffectSuite {
     )
   )
 
+  /** 秘密の値の暗号化の鍵（APP_SECRET）. */
+  private val appSecret = "test-app-secret-0123456789abcdefghij"
+  private val testBox = SecretBox(appSecret)
+
+  /** 前の形式（v1: 鍵は SHA-256(salt + APP_SECRET)、AAD なし）の暗号文を作る（書き直しを確かめるため）. */
+  private def v1(plain: String): String = {
+    import javax.crypto.Cipher
+    import javax.crypto.spec.{GCMParameterSpec, SecretKeySpec}
+    val key =
+      java.security.MessageDigest.getInstance("SHA-256").digest(("skotare-secret-box:" + appSecret).getBytes("UTF-8"))
+    val iv = new Array[Byte](12)
+    new java.security.SecureRandom().nextBytes(iv)
+    val c = Cipher.getInstance("AES/GCM/NoPadding")
+    c.init(Cipher.ENCRYPT_MODE, new SecretKeySpec(key, "AES"), new GCMParameterSpec(128, iv))
+    "v1:" + java.util.Base64.getEncoder.encodeToString(iv ++ c.doFinal(plain.getBytes("UTF-8")))
+  }
+
   /** 監視の相手（/health は healthy が true なら 200 "ok"、false なら 503）. */
   private val healthy = new AtomicBoolean(true)
   private val target: HttpRoutes[IO] = {
@@ -70,6 +89,9 @@ class FlowSpec extends munit.CatsEffectSuite {
             Credentials.Token(AuthScheme.Basic, BasicCredentials("ops", "secret-pw").token))
         then Ok("ok")
         else Unauthorized(`WWW-Authenticate`(Challenge("Basic", "skotare")))
+      // X-Api-Key が key-123 なら 200
+      case r @ GET -> Root / "keyed" =>
+        if r.headers.get(CIString("X-Api-Key")).exists(_.head.value == "key-123") then Ok("ok") else Forbidden("no key")
     }
   }
 
@@ -186,7 +208,7 @@ class FlowSpec extends munit.CatsEffectSuite {
       val users = new UserStore(xa); val monitors = new MonitorStore(xa); val notifiers = new NotifierStore(xa)
       val pages = new PageStore(xa); val nodes = new NodeStore(xa)
       val sess = new SessionAuth(users, apiCfg)
-      val box = Some(SecretBox("test-app-secret-0123456789"))
+      val box = Some(SecretBox(appSecret))
       val siblings = Client.fromHttpApp(fakeSiblings.orNotFound)
       val stui = new StuiLink(
         Some(sbirds.links.LinkConfig(
@@ -391,9 +413,9 @@ class FlowSpec extends munit.CatsEffectSuite {
     } yield ()
   }
 
-  test("秘密のヘッダー: 値は伏せて返し、伏せたまま保存すると今の値を使う. ホストを変えたら入れ直す") {
+  test("秘密のヘッダー: 値は伏せて返し、DB では暗号化して持ち、伏せたまま保存すると今の値を使う. ホストを変えたら入れ直す") {
     val e = fixture()
-    val req = httpMonitor("鍵つき", e.targetUrl)
+    val req = httpMonitor("鍵つき", e.targetUrl.replace("/health", "/keyed"))
     val withKey = req.copy(config =
       req.config.copy(headers = List(KeyValue("X-Api-Key", "key-123"), KeyValue("Accept", "text/plain")))
     )
@@ -407,7 +429,22 @@ class FlowSpec extends munit.CatsEffectSuite {
       kept <- call(t, Method.PUT, s"/api/monitors/${m.id}", Some(m.toReq.copy(description = "変えた").asJson))
         .flatMap(json[MonitorDto])
       _ = assertEquals(kept.config.headers.head.value, SecretHeaders.Mask)
-      _ <- e.monitors.config(m.id).map(c => assertEquals(c.map(_.headers.head.value), Some("key-123")))
+      // DB の中では秘密のヘッダーの値だけを v2 で暗号化し、変えていなければ同じ暗号文のまま（確かめ直さない）
+      stored <- e.monitors.config(m.id).map(_.get)
+      _ = assert(stored.headers.head.value.startsWith("v2:") && !stored.headers.head.value.contains("key-123"))
+      _ = assertEquals(stored.headers(1).value, "text/plain")
+      _ = assertEquals(MonitorSecrets.open(Some(testBox), m.id, stored).map(_.headers.head.value), Right("key-123"))
+      again0 <- e.monitors.config(m.id).map(_.get)
+      _ <- call(t, Method.PUT, s"/api/monitors/${m.id}", Some(kept.toReq.copy(description = "また変えた").asJson))
+      _ <- e.monitors.config(m.id).map(c => assertEquals(c.map(_.headers.head.value), Some(again0.headers.head.value)))
+      // 確かめるときは、開いた値を送る
+      _ <- checkNow(m.id)
+      up <- call(t, Method.GET, s"/api/monitors/${m.id}").flatMap(json[MonitorDetailDto])
+      _ = assertEquals(up.monitor.status, MonStatus.Up, up.monitor.lastMessage)
+      // 別の監視・別のヘッダーに写した暗号文は開けない
+      _ = assert(MonitorSecrets.open(Some(testBox), UUID.randomUUID(), stored).isLeft)
+      renamed = stored.copy(headers = List(KeyValue("X-Other-Key", stored.headers.head.value)))
+      _ = assert(MonitorSecrets.open(Some(testBox), m.id, renamed).isLeft)
       // 伏せた値のまま、新しく作る・ホストを変えるのは拒む
       fresh <- call(t, Method.POST, "/api/monitors", Some(m.toReq.asJson))
       _ = assertEquals(fresh.status, Status.BadRequest)
@@ -415,6 +452,64 @@ class FlowSpec extends munit.CatsEffectSuite {
       again <- call(t, Method.PUT, s"/api/monitors/${m.id}", Some(moved.asJson))
       _ = assertEquals(again.status, Status.BadRequest)
       _ <- call(t, Method.DELETE, s"/api/monitors/${m.id}")
+    } yield ()
+  }
+
+  test("起動のときの書き直し: 前の形式（v1・平文のヘッダー）の秘密を今の鍵の v2 にし、同じ値として使う") {
+    val e = fixture()
+    val url = e.targetUrl.replace("/health", "/private")
+    val hookUrl = "https://hooks.example.com/rewrap"
+    val req = httpMonitor("書き直し", url)
+    val withAuth = req.copy(config =
+      req.config.copy(basicUser = "ops", basicPassword = "secret-pw", headers = List(KeyValue("X-Api-Key", "key-123")))
+    )
+    val lock = new JobLock(e.xa, "rewrap-test")
+    def notifierSecret(id: UUID) = sql"select secret from notifier where id = $id".query[String].unique.transact(e.xa)
+    val rewrap =
+      SecretRewrap.run(
+        e.xa,
+        lock,
+        testBox
+      )(List(SecretRewrap.Column("notifier", "secret"), SecretRewrap.IntegrationToken)) *>
+        MonitorSecrets.rewriteAll(e.monitors, lock, testBox)
+    for {
+      t <- login("書き直し 担当", "rewrap@example.com")
+      m <- call(t, Method.POST, "/api/monitors", Some(withAuth.asJson)).flatMap(json[MonitorDto])
+      n <- call(
+        t,
+        Method.POST,
+        "/api/notifiers",
+        Some(NotifierReq("書き直しの通知先", NotifierKind.Webhook, NotifierConfig(), Some(hookUrl), allMonitors = false).asJson)
+      ).flatMap(json[NotifierDto])
+      // 作ったときから v2 で、平文は残らない. 別の通知先の文脈では開けない
+      enc0 <- notifierSecret(n.id)
+      _ = assert(enc0.startsWith(testBox.currentPrefix) && !enc0.contains("hooks.example.com"), enc0)
+      _ = assertEquals(testBox.decrypt(enc0, SecretBox.notifier(UUID.randomUUID())), None)
+      // 前の形（v1 のパスワード・平文のヘッダー・v1 の通知先の秘密）にする
+      cfg <- e.monitors.config(m.id).map(_.get)
+      old = cfg.copy(basicSecret = v1("secret-pw"), headers = List(KeyValue("X-Api-Key", "key-123")))
+      _ <- sql"update monitor set config = ${old.asJson} where id = ${m.id}".update.run.transact(e.xa)
+      _ <- sql"update notifier set secret = ${v1(hookUrl)} where id = ${n.id}".update.run.transact(e.xa)
+      _ <- rewrap
+      enc1 <- notifierSecret(n.id)
+      _ = assert(enc1.startsWith(testBox.currentPrefix), enc1)
+      _ = assertEquals(testBox.decrypt(enc1, SecretBox.notifier(n.id)), Some(hookUrl))
+      now <- e.monitors.config(m.id).map(_.get)
+      _ = assert(now.basicSecret.startsWith(testBox.currentPrefix) &&
+        now.headers.head.value.startsWith(testBox.currentPrefix))
+      _ = assertEquals(
+        MonitorSecrets.forProbe(Some(testBox), m.id, now).map((c, b) => (c.headers.head.value, b)),
+        Right(("key-123", Some("ops" -> "secret-pw")))
+      )
+      _ <- checkNow(m.id)
+      up <- call(t, Method.GET, s"/api/monitors/${m.id}").flatMap(json[MonitorDetailDto])
+      _ = assertEquals(up.monitor.status, MonStatus.Up, up.monitor.lastMessage)
+      // 何度動かしても同じ（書き直した値は対象にならない）
+      _ <- rewrap
+      _ <- e.monitors.config(m.id).map(c => assertEquals(c, Some(now)))
+      _ <- notifierSecret(n.id).map(assertEquals(_, enc1))
+      _ <- call(t, Method.DELETE, s"/api/monitors/${m.id}")
+      _ <- call(t, Method.DELETE, s"/api/notifiers/${n.id}")
     } yield ()
   }
 
@@ -675,7 +770,7 @@ class FlowSpec extends munit.CatsEffectSuite {
       )),
       new IntegrationTokenStore(e.xa),
       Client.fromHttpApp(fakeSiblings.orNotFound),
-      Some(SecretBox("test-app-secret-0123456789")),
+      Some(SecretBox(appSecret)),
       apiCfg.publicUrl,
       new SessionAuth(users, apiCfg)
     )

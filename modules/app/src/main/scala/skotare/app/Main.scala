@@ -16,7 +16,7 @@ import skotare.db.*
 import sbirds.observe.{HttpClientTelemetry, HttpTelemetry, Log, Metrics, RumRoutes, Telemetry}
 import sbirds.push.{PushService, PushStore}
 import skotare.core.ErrorCode
-import sbirds.http.{Errors, Health, SecurityHeaders, Spa, UserEventRoutes, UserReconciler}
+import sbirds.http.{Errors, Health, SecretRewrap, SecurityHeaders, Spa, UserEventRoutes, UserReconciler}
 
 import scala.concurrent.duration.*
 
@@ -58,7 +58,7 @@ object Main extends IOApp.Simple {
         oidc <- Resource.eval(cfg.oidc.traverse(OidcClient.create(_, http)))
         users = new UserStore(xa)
         sess = new SessionAuth(users, cfg.api)
-        box = cfg.appSecret.map(SecretBox(_))
+        box = cfg.appSecret.map(SecretBox(_, sbirds.auth.SecretBox.previous(sys.env.get("APP_SECRET_PREVIOUS"))))
         monitors = new MonitorStore(xa)
         notifiers = new NotifierStore(xa)
         pages = new PageStore(xa)
@@ -97,6 +97,14 @@ object Main extends IOApp.Simple {
           Some(lock)
         )
         _ <- purgeLoop(users, lock).background
+        // 保存した秘密の値を、今の鍵の v2 に書き直す（前の形式・前の鍵 APP_SECRET_PREVIOUS の値. 1 台だけ）
+        _ <- box.traverse_(b =>
+          (SecretRewrap.run(xa, lock, b)(List(
+            SecretRewrap.Column("notifier", "secret"),
+            SecretRewrap.IntegrationToken
+          )) *>
+            MonitorSecrets.rewriteAll(monitors, lock, b))
+        ).background
         // IdP（sruru）で使えなくなった人を止める（知らせの受け口と、取りこぼしの保険の 1 日 1 回の照らし合わせ. OIDC のときだけ）
         idpEvents = new IdpUserEvents(users)
         _ <- UserReconciler.optional(oidc, http, lock, idpEvents)(users.oidcSubs).background
