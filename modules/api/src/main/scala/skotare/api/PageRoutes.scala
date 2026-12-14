@@ -11,6 +11,7 @@ import skotare.shared.*
 
 import java.time.{LocalDate, ZoneOffset}
 import java.util.UUID
+import scala.concurrent.duration.*
 
 /** ステータスページ（管理）と、ゲストに見せるステータスページ. */
 final class PageRoutes(monitors: MonitorStore, pages: PageStore, val sessions: SessionAuth) extends RouteSupport {
@@ -84,10 +85,10 @@ final class PageRoutes(monitors: MonitorStore, pages: PageStore, val sessions: S
    * ゲストに見せる内容は、ページごとに30秒だけ覚えておく（ログインなしで呼べるので、何度呼ばれても DB に負担をかけない）.
    * ノードごとに覚えるので、ノードによって最大30秒ずれる. ページを変えたら忘れる.
    */
-  private val publicCache = new TtlCache[UUID, PublicStatusDto](30000L)
+  private val publicCache = new sbirds.auth.TtlCache[UUID, PublicStatusDto](30.seconds)
 
   /** URL の名前 → ページも5秒だけ覚えておく（ほかのノードで公開をやめても、5秒で効く）. ページを変えたら忘れる. */
-  private val slugCache = new TtlCache[String, Option[StatusPageDto]](5000L)
+  private val slugCache = new sbirds.auth.TtlCache[String, Option[StatusPageDto]](5.seconds)
 
   private def forget(id: UUID): IO[Unit] = publicCache.forget(id) *> slugCache.clear
 

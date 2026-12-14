@@ -3,13 +3,12 @@ package skotare.api
 import sbirds.shared.SafePath
 import cats.effect.*
 import cats.syntax.all.*
-import io.circe.Json
-import io.circe.syntax.*
 import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.client.Client
-import org.http4s.headers.Location
-import sbirds.links.{IntegrationTokenStore, LinkClient, LinkConfig, LinkFailure, StuiClient}
+import sbirds.links.{
+  IntegrationTokenStore, LinkClient, LinkConfig, LinkFailure, LinkRoutes, LinkSite, StuiClient, StuiMessage
+}
 import skotare.auth.SecretBox
 import skotare.core.{ErrorCode, Probe}
 import skotare.db.*
@@ -17,13 +16,13 @@ import skotare.shared.*
 
 import java.net.URI
 import java.util.UUID
-import scala.concurrent.duration.*
 import scala.util.Try
 
 /**
  * stui（チャット）との連携のクライアント側（OAuth の認可コード + PKCE・トークンの保存・呼び出しは sbirds.links の LinkClient・StuiClient）.
  * 利用者が stui と連携すると、通知先「stui」に、自分が参加しているチャンネルを選べる.
  * 通知は、その通知先を作った人のトークンで stui の POST /api/apps/notify に送る（stui のボット「skotare」からの投稿になる）.
+ * 連携の始まり・戻り・やめるは sbirds.links の LinkRoutes.
  * stui 側の OAUTH_CLIENTS に skotare を登録する（redirectUri は {PUBLIC_URL}/api/integrations/stui/callback、scopes は read・write）.
  * トークンは APP_SECRET の鍵で暗号化して保存する.
  * 連携の開始・解除・チャンネルの一覧は画面（Cookie のセッション）からだけ受け付ける（API トークンに、持ち主の stui の連携を使わせない）.
@@ -35,21 +34,30 @@ final class StuiLink(cfg: Option[LinkConfig],
                      publicUrl: String,
                      val sessions: SessionAuth) extends RouteSupport {
 
-  val routes: HttpRoutes[IO] = HttpRoutes.of[IO] {
-
-    /** 設定されている連携と、自分が連携しているか. */
-    case req @ GET -> Root / "api" / "integrations" => getIntegrations(req)
-    case req @ GET -> Root / "api" / "integrations" / "stui" / "channels" => getIntegrationsStuiChannels(req)
-    case req @ GET -> Root / "api" / "integrations" / "stui" / "connect" => getIntegrationsStuiConnect(req)
-    case req @ GET -> Root / "api" / "integrations" / "stui" / "callback" => getIntegrationsStuiCallback(req)
-    case req @ DELETE -> Root / "api" / "integrations" / "stui" / "connection" => deleteIntegrationsStuiConnection(req)
-  }
-
   val Provider = "stui"
 
   /** 連携の呼び出し（STUI_URL などと APP_SECRET の両方があるときだけ）. */
   private val link: Option[LinkClient] = (cfg, box).mapN(new LinkClient(_, http, tokens, _))
   private val client: Option[StuiClient] = link.map(new StuiClient(_))
+
+  val routes: HttpRoutes[IO] = HttpRoutes.of[IO] {
+
+    /** 設定されている連携と、自分が連携しているか. */
+    case req @ GET -> Root / "api" / "integrations" => getIntegrations(req)
+    case req @ GET -> Root / "api" / "integrations" / "stui" / "channels" => getIntegrationsStuiChannels(req)
+  } <+> new LinkRoutes(site, _ == Provider).routes
+
+  /** 連携の入口（始める・戻り・やめる）のうち skotare で決めること（画面のセッションだけ・戻り先は通知先の画面）. */
+  private object site extends LinkSite {
+    def publicUrl: String = StuiLink.this.publicUrl
+    def link(p: String): Option[LinkClient] = StuiLink.this.link
+    def withUser(req: Request[IO])(f: UUID => IO[Response[IO]]): IO[Response[IO]] = interactive(req)(u => f(u.id))
+    def notConfigured(p: String): IO[Response[IO]] =
+      if cfg.isEmpty then err(ErrorCode.StuiNotConfigured) else err(ErrorCode.StuiNeedsAppSecret)
+    override def defaultBack: String = "/notifiers"
+    override def allowBack(to: String): Boolean = SafePath.isStrict(to.trim)
+    override def expiredResult: String = "expired"
+  }
 
   private def getIntegrations(req: Request[IO]): IO[Response[IO]] =
     authed(req)(u =>
@@ -70,53 +78,6 @@ final class StuiLink(cfg: Option[LinkConfig],
         case Left(e) => err(ErrorCode.StuiRequestFailed, e)
       }
     )
-
-  private def getIntegrationsStuiConnect(req: Request[IO]): IO[Response[IO]] =
-    interactive(req)(u =>
-      (cfg, link) match {
-        case (None, _) => err(ErrorCode.StuiNotConfigured)
-        case (_, None) => err(ErrorCode.StuiNeedsAppSecret)
-        case (_, Some(l)) =>
-          l.authorizeUrl(u.id, redirectUri, SafePath.of(param(req, "returnTo"), "/notifiers")).flatMap(found)
-      }
-    )
-
-  private def getIntegrationsStuiCallback(req: Request[IO]): IO[Response[IO]] =
-    interactive(req)(u =>
-      (link, param(req, "state")) match {
-        case (Some(l), Some(state)) =>
-          l.takeState(state).flatMap {
-            case None => back("/notifiers", "expired")
-            case Some((uid, _, to)) if uid != u.id => back(to, "error")
-            case Some((_, verifier, to)) =>
-              param(req, "code") match {
-                case None => back(to, if param(req, "error").contains("access_denied") then "denied" else "error")
-                case Some(code) =>
-                  l.exchange(u.id, code, verifier, redirectUri).flatMap(ok =>
-                    back(to, if ok then "connected" else "error")
-                  )
-              }
-          }
-        case _ => err(ErrorCode.StuiStateMissing)
-      }
-    )
-
-  private def deleteIntegrationsStuiConnection(req: Request[IO]): IO[Response[IO]] =
-    interactive(req)(u =>
-      link.fold(tokens.deleteToken(u.id, Provider))(_.disconnect(u.id)) *> NoContent()
-    )
-
-  private def redirectUri: String = s"${publicUrl.stripSuffix("/")}/api/integrations/stui/callback"
-
-  private def found(to: String): IO[Response[IO]] =
-    IO.pure(Response[IO](Status.Found).putHeaders(
-      Location(Uri.fromString(to).getOrElse(Uri(path = Uri.Path.Root))),
-      "Cache-Control" -> "no-store"
-    ))
-
-  /** 戻り先に結果を付ける（integration=stui&result=…）. */
-  private def back(to: String, result: String): IO[Response[IO]] =
-    found(to + (if to.contains("?") then "&" else "?") + s"integration=stui&result=$result")
 
   def connected(userId: UUID): IO[Boolean] = link.fold(IO.pure(false))(_.connected(userId))
 
@@ -144,14 +105,11 @@ final class StuiLink(cfg: Option[LinkConfig],
    */
   def post(n: NotifierRow, text: String): IO[Unit] = {
     val fail = (m: String) => IO.raiseError[Unit](new IllegalStateException(m))
-    (link, n.config.channelId, n.config.connectedBy) match {
+    (client, n.config.channelId, n.config.connectedBy) match {
       case (None, _, _) => fail(if cfg.isEmpty then "stui との連携が設定されていません（STUI_URL など）" else StuiLink.NoSecret)
       case (_, None, _) | (_, _, None) => fail("stui のチャンネルが選ばれていません")
-      case (Some(l), Some(ch), Some(owner)) =>
-        val req = Request[IO](Method.POST, l.api("/api/apps/notify"))
-          .withEntity(Json.obj("text" -> text.asJson, "channel" -> ch.toString.asJson))
-          .putHeaders("User-Agent" -> "skotare")
-        l.call(owner, req, 20.seconds)(_ => IO.unit).flatMap {
+      case (Some(c), Some(ch), Some(owner)) =>
+        c.send(owner, StuiMessage("", text, ""), Some(ch.toString)).flatMap {
           case Right(_) => IO.unit
           case Left(LinkFailure.NotConnected) =>
             fail("この通知先を作った人の stui との連携が切れています（通知先を開き、連携し直してチャンネルを選び直してください）")
@@ -166,33 +124,15 @@ final class StuiLink(cfg: Option[LinkConfig],
 
   /**
    * 本人のトークンで、チャンネルに受信 Webhook を作る（チャンネルの管理者だけが作れる）. (Webhook の ID, 送る URL).
-   * stui が返す URL は利用者向けの公開 URL なので、サーバーから呼ぶ URL（STUI_INTERNAL_URL）があれば置き換える.
+   * 送る URL は、サーバーから呼ぶ URL（STUI_INTERNAL_URL）に stui が返した /hooks/… を付けたもの.
    */
   def createHook(userId: UUID, channelId: UUID, name: String): IO[Either[String, (UUID, String)]] =
-    (cfg, link).tupled.fold(IO.pure(Left(unavailable))) { (c, l) =>
-      val body = Json.obj(
-        "channelId" -> channelId.asJson,
-        "name" -> s"skotare: $name".take(100).asJson,
-        "username" -> "skotare".asJson,
-        "iconUrl" -> Json.Null,
-        "enabled" -> true.asJson
-      )
-      l.call(userId, Request[IO](Method.POST, l.api("/api/hooks/incoming")).withEntity(body))(_.as[Json].map { j =>
-        (j.hcursor.downField("hook").get[UUID]("id"), j.hcursor.get[String]("url")).tupled.toOption
-          .map((id, url) => id -> (if url.startsWith(c.url + "/") then c.internalUrl + url.drop(c.url.length) else url))
-      }).map {
-        case Right(Some(x)) => Right(x)
-        case Right(None) => Left("stui の応答が正しくありません")
-        case Left(LinkFailure.Rejected(403)) => Left("受信 Webhook を作れるのは、チャンネルの管理者だけです")
-        case Left(f) => Left(failure(f))
-      }
-    }
+    client.fold(IO.pure(Left(unavailable)))(_.createHook(userId, channelId.toString, name, "skotare").map(_.flatMap(
+      (id, url) => Try(UUID.fromString(id)).toOption.map(_ -> url).toRight("stui の応答が正しくありません")
+    )))
 
   /** 作った受信 Webhook を消す（本人のトークンで. 消せなくても続ける）. */
-  def deleteHook(userId: UUID, hookId: UUID): IO[Unit] =
-    link.traverse_(l =>
-      l.call(userId, Request[IO](Method.DELETE, l.api(s"/api/hooks/incoming/$hookId")), 10.seconds)(_ => IO.unit)
-    ).handleError(_ => ())
+  def deleteHook(userId: UUID, hookId: UUID): IO[Unit] = client.traverse_(_.deleteHook(userId, hookId.toString))
 
   /**
    * stui が作った受信 Webhook の URL（STUI_URL・STUI_INTERNAL_URL と同じオリジンの /hooks/…）なら、送るクライアント.

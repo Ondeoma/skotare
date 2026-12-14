@@ -49,7 +49,7 @@ final case class OAuthIssue(userId: UUID,
                             expires: Instant)
 
 /** ユーザー・セッション・ログイン途中の状態・API トークン・OAuth の認可. */
-final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
+final class UserStore(xa: Transactor[IO]) extends SessionTxStore(xa) {
 
   private val cols = fr"app_user.id, sub, name, email," ++ UserCols.avatar("app_user") ++
     fr", timezone, disabled, avatar_version is not null, idp_revoked_at is not null"
@@ -96,31 +96,21 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
   // ---------------------------------------------------------------- セッション
 
   def createSession(hash: Array[Byte], userId: UUID, claims: Option[String], expires: Instant): IO[Unit] = tx(
-    sql"insert into session (token_hash, user_id, sso_claims, expires_at) values ($hash, $userId, $claims, $expires)".update.run.void
+    sessions.create(hash, userId, expires, claims)
   )
 
   def findSession(hash: Array[Byte], now: Instant): IO[Option[User]] = tx(
-    sql"select user_id from session where token_hash = $hash and expires_at > $now".query[UUID].option.flatMap {
+    sessions.userId(hash, now).flatMap {
       case None => none[User].pure[ConnectionIO]
       case Some(uid) => findC(uid).map(_.filter(_.active))
     }
   )
 
-  /** セッションに持った、アプリの一覧・アカウントの確かめに要る項目（OIDC でログインしたとき. AppNames.fromStored で読む）. */
-  def sessionClaims(hash: Array[Byte]): IO[Option[String]] =
-    tx(sql"select coalesce(sso_claims, id_token) from session where token_hash = $hash".query[Option[
-      String
-    ]].option.map(_.flatten))
-
-  def deleteSession(hash: Array[Byte]): IO[Unit] =
-    tx(sql"delete from session where token_hash = $hash".update.run.void)
-
   /**
    * 期限の切れたセッション・ログイン途中の状態と、失効させてから30日たった API トークンを消す
    * （OAuth のトークンは refresh のたびに前の組を失効させて新しい行を足すので、消さないと増え続ける）.
    */
-  def purgeExpired(now: Instant): IO[Unit] = tx(sql"delete from session where expires_at < $now".update.run *>
-    sql"delete from login_state where created_at < now() - interval '1 hour'".update.run *>
+  def purgeExpired(now: Instant): IO[Unit] = tx(sessions.purge(now) *>
     sql"delete from api_token where revoked_at < now() - interval '30 days'".update.run.void)
 
   /** プッシュ通知を受け取る端末のある人（無効にした人・IdP で止めた人は除く. 購読は sbirds-lib の PushStore の表）. */
@@ -253,16 +243,4 @@ final class UserStore(xa: Transactor[IO]) extends TxStore(xa) {
 
   /** IdP との照らし合わせの対象（利用者の sub. 止めた人も含む. 開発用のログインの人は除く）. */
   def oidcSubs: IO[List[String]] = tx(idp.subs())
-
-  // ---------------------------------------------------------------- ログイン途中の状態（OIDC）
-
-  def saveLoginState(state: String, verifier: String, nonce: String, returnTo: String): IO[Unit] = tx(
-    sql"insert into login_state (state, verifier, nonce, return_to) values ($state, $verifier, $nonce, $returnTo)".update.run.void
-  )
-
-  /** 取り出して消す（1回だけ・15分以内）. */
-  def takeLoginState(state: String): IO[Option[(String, String, String)]] = tx(
-    sql"""delete from login_state where state = $state and created_at > now() - interval '15 minutes'
-          returning verifier, nonce, return_to""".query[(String, String, String)].option
-  )
 }

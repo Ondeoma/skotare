@@ -7,6 +7,8 @@ import org.http4s.*
 import org.http4s.circe.CirceEntityCodec.*
 import org.http4s.client.Client
 import org.http4s.headers.Authorization
+import sbirds.db.OutboxResult
+import sbirds.links.StuiClient
 import skotare.auth.SecretBox
 import skotare.db.*
 import sbirds.observe.{Metrics, Telemetry}
@@ -44,10 +46,10 @@ final class Senders(http: Client[IO], box: Option[SecretBox], val publicUrl: Str
         "APP_SECRET が設定されていないため、通知先の秘密の値を読めません"
       ).flatMap(_.decrypt(n.secret, SecretBox.notifier(n.id)).toRight("秘密の値を読めません（APP_SECRET を変えましたか？）"))
 
-  private def post(uri: String, body: Json, auth: Option[String] = None, client: Client[IO] = http): IO[Unit] =
+  private def post(uri: String, body: Json, auth: Option[String] = None): IO[Unit] =
     IO.fromEither(Uri.fromString(uri).left.map(_ => new IllegalArgumentException("URL が正しくありません"))).flatMap { u =>
       val req = Request[IO](Method.POST, u).withEntity(body)
-      client.run(auth.fold(req)(t => req.putHeaders(Authorization(Credentials.Token(AuthScheme.Bearer, t))))).use { r =>
+      http.run(auth.fold(req)(t => req.putHeaders(Authorization(Credentials.Token(AuthScheme.Bearer, t))))).use { r =>
         if r.status.isSuccess then IO.unit
         // 相手の本文は返さない（内部のホストの応答を、画面・記録へ持ち出させない）
         else IO.raiseError(new RuntimeException(s"HTTP ${r.status.code}"))
@@ -60,15 +62,18 @@ final class Senders(http: Client[IO], box: Option[SecretBox], val publicUrl: Str
       n.kind match {
         // stui: チャンネルの受信 Webhook（本文は Markdown）. 連携先の stui が作った URL なら、許可リストの外でも送る
         case NotifierKind.Stui =>
-          post(
+          StuiClient.postHookText(
+            stui.flatMap(_.hookClient(secret)).getOrElse(http),
             secret,
-            Json.obj(
-              "text" -> Messages.body(payload).asJson,
-              "username" -> "skotare".asJson,
-              "icon_emoji" -> Messages.emoji(payload).asJson
-            ),
-            client = stui.flatMap(_.hookClient(secret)).getOrElse(http)
-          )
+            Messages.body(payload),
+            "skotare",
+            Some(Messages.emoji(payload)),
+            20.seconds
+          ).flatMap {
+            case (OutboxResult.Sent, _) => IO.unit
+            case (OutboxResult.Skip(m), _) => IO.raiseError(new IllegalStateException(m))
+            case (OutboxResult.Retry(m), _) => IO.raiseError(new IllegalStateException(m))
+          }
         // skereru: メールを送る（APIキーの send のスコープ）
         case NotifierKind.Skereru =>
           val text = Messages.plain(payload)

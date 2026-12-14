@@ -166,7 +166,7 @@ final class MonitorRoutes(monitors: MonitorStore,
    * 監視の一覧は、だれが見ても同じなので5秒だけ覚えておく（画面の定期の読み直しや、API・MCP から何度呼ばれても重い集計を繰り返さない）.
    * 監視を変えたら忘れる.
    */
-  private val listCache = new TtlCache[Unit, List[MonitorDto]](5000L)
+  private val listCache = new sbirds.auth.TtlCache[Unit, List[MonitorDto]](5.seconds)
   private def cachedList: IO[List[MonitorDto]] = listCache.get(())(monitors.list)
   private def changedMonitors[A](io: IO[A]): IO[A] = io <* listCache.clear
 

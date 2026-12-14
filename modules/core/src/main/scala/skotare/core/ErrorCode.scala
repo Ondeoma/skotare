@@ -41,7 +41,6 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
   case StuiRequestFailed extends ErrorCode("SKOTARE-5001", 409, "stui からチャンネルを読めませんでした")
   case StuiNotConfigured extends ErrorCode("SKOTARE-5002", 404, "stui との連携が設定されていません")
   case StuiNeedsAppSecret extends ErrorCode("SKOTARE-5003", 503, "stui と連携するには APP_SECRET を設定してください")
-  case StuiStateMissing extends ErrorCode("SKOTARE-5004", 400, "state がありません")
   case StuiChannelNotFromScreen
     extends ErrorCode("SKOTARE-5005", 403, "stui のチャンネルを選ぶ・替えるのは画面から行ってください（API トークンではできません）")
   case PushServiceNotAllowed extends ErrorCode("SKOTARE-5101", 400, "このプッシュのサービスには送れません")
