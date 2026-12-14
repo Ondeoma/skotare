@@ -23,7 +23,6 @@ final class PushRoutes(store: sbirds.push.PushStore, push: sbirds.push.PushServi
     push,
     host,
     notAllowed = ErrorCode.PushServiceNotAllowed,
-    invalid = ErrorCode.PushSubscriptionInvalid,
-    deviceLimit = Some(20 -> ErrorCode.PushDeviceLimitReached)
+    invalid = ErrorCode.PushSubscriptionInvalid
   ).routes
 }

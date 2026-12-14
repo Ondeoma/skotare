@@ -32,9 +32,6 @@ final class OAuthRoutes(users: UserStore, val sessions: SessionAuth, cfg: ApiCon
       accent = "#0d9488",
       extraCss =
         ".scopes{list-style:none;padding:0;margin:.6rem 0}.scopes li{border:1px solid #cbd5e1;border-radius:8px;padding:.5rem .7rem;margin:.4rem 0}.scopes code{font-weight:700}",
-      loginRedirectNoStore = true,
-      backNoStore = true,
-      formValue = v => Some(v.trim).filter(_.nonEmpty),
       unreadableForm = "要求の形式が正しくありません。連携元の画面からやり直してください"
     )
     val codes = users.oauthCodes

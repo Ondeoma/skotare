@@ -82,7 +82,7 @@ object Main extends IOApp.Simple {
             )
         }))
         // プッシュ通知（PWA）: 監視の停止・復旧
-        pushStore = new PushStore(xa, keepOwner = true)
+        pushStore = new PushStore(xa, box)
         push <- Resource.eval(PushService.create(pushStore, http, cfg.api.publicUrl, "skotare"))
         announcer = new Announcer(Some(users -> push), cfg.api.publicUrl)
         lock = new JobLock(xa, cfg.node)

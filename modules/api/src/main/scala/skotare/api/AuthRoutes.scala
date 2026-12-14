@@ -49,7 +49,7 @@ final class AuthRoutes(oidc: Option[OidcClient], users: UserStore, val sessions:
      * ログインを始めたブラウザの印（state の SHA-256）. IdP から戻ったとき、同じブラウザかを確かめる
      * （攻撃者が途中で止めたコールバックの URL を踏ませて、攻撃者のアカウントでログインさせる「ログイン CSRF」を防ぐ）.
      */
-    val cookie = OidcLoginFlow.StateCookie("skotare_login", cfg.cookieSecure, maxAge = 600, hashed = true)
+    val cookie = OidcLoginFlow.StateCookie("skotare_login", cfg.cookieSecure, maxAge = 600)
     override def idpErrorParam: Boolean = true
 
     def returnTo(req: Request[IO]): String = SafePath.of(param(req, "returnTo"))

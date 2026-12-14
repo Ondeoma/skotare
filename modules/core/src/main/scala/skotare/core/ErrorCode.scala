@@ -46,7 +46,7 @@ enum ErrorCode(val code: String, val status: Int, val message: String) extends s
     extends ErrorCode("SKOTARE-5005", 403, "stui のチャンネルを選ぶ・替えるのは画面から行ってください（API トークンではできません）")
   case PushServiceNotAllowed extends ErrorCode("SKOTARE-5101", 400, "このプッシュのサービスには送れません")
   case PushSubscriptionInvalid extends ErrorCode("SKOTARE-5102", 400, "購読の内容が正しくありません")
-  case PushDeviceLimitReached extends ErrorCode("SKOTARE-5103", 400, "プッシュ通知を受け取る端末は20台までです。使わない端末を外してください")
+  // SKOTARE-5103 は欠番（端末の数で断るのをやめ、古い端末から外すようにした）
   case ConnectedAppNotFound extends ErrorCode("SKOTARE-5201", 404, "連携が見つかりません")
   case NameRequired extends ErrorCode("SKOTARE-6001", 400, "名前を入力してください")
   case TimezoneInvalid extends ErrorCode("SKOTARE-6002", 400, "タイムゾーンが正しくありません")
