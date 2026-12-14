@@ -169,7 +169,7 @@ final class UserStore(xa: Transactor[IO]) extends SessionTxStore(xa) {
   // ---------------------------------------------------------------- OAuth の提供側（認可コード・連携のトークン）
 
   /** 認可コード（表 oauth_code）は sbirds.oauth のストアで扱う. */
-  val oauthCodes: sbirds.oauth.OAuthCodes = new sbirds.oauth.OAuthCodeStore(xa)
+  val oauthCodes: sbirds.oauth.OAuthCodeStore = new sbirds.oauth.OAuthCodeStore(xa)
 
   private def insertGrant(g: OAuthIssue, granted: Instant, lastUsed: Option[Instant]): ConnectionIO[Unit] =
     sql"""insert into api_token (id, user_id, name, prefix, token_hash, scope, expires_at, last_used_at, oauth_client, refresh_hash, granted_at)

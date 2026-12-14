@@ -109,6 +109,8 @@ object Main extends IOApp.Simple {
         idpEvents = new IdpUserEvents(users)
         _ <- UserReconciler.optional(oidc, http, lock, idpEvents)(users.oidcSubs).background
         _ <- worker.run.background
+        // 保存した連携のトークンが、連携を始めた利用者のものかを確かめる（別のアカウントで許可されたものを消す）
+        _ <- stui.accountCheck(lock).background
         web <- Resource.eval(cfg.staticDir.traverse(spa(_, sess.appNames)))
         domain = ApiRoutes.domain(
           monitors,

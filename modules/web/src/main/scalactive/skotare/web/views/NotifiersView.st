@@ -42,6 +42,8 @@ def mounted(s: State): Unit = {
     Router.query.v.get("result") match {
       case Some("connected") => Toasts.show(s"${AppNames.nameOf("stui")} と連携しました"); open(s, None, channel = true)
       case Some("denied")    => Toasts.show(s"${AppNames.nameOf("stui")} との連携をやめました")
+      case Some(sbirds.shared.LinkResult.AccountMismatch) =>
+        Toasts.show(sbirds.shared.LinkResult.accountMismatchMessage(AppNames.nameOf("stui")))
       case _                 => Toasts.show(s"${AppNames.nameOf("stui")} と連携できませんでした。もう一度試してください")
     }
     Router.setQuery("integration" -> None, "result" -> None)

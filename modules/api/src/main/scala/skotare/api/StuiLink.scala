@@ -40,6 +40,10 @@ final class StuiLink(cfg: Option[LinkConfig],
   private val link: Option[LinkClient] = (cfg, box).mapN(new LinkClient(_, http, tokens, _))
   private val client: Option[StuiClient] = link.map(new StuiClient(_))
 
+  /** 保存した連携のトークンが、連携を始めた利用者のものかを確かめる（起動の後と 1 日 1 回. 1 ノードだけ）. */
+  def accountCheck(lock: sbirds.db.JobLock): IO[Nothing] =
+    sbirds.links.LinkAccountCheck.run(link.toList, tokens.subOf(_), Some(lock))
+
   val routes: HttpRoutes[IO] = HttpRoutes.of[IO] {
 
     /** 設定されている連携と、自分が連携しているか. */
@@ -49,6 +53,9 @@ final class StuiLink(cfg: Option[LinkConfig],
 
   /** 連携の入口（始める・戻り・やめる）のうち skotare で決めること（画面のセッションだけ・戻り先は通知先の画面）. */
   private object site extends LinkSite {
+
+    // 連携を始めた利用者の IdP の sub（相手に login_hint で渡し、トークンの持ち主と照らす）
+    def subOf(uid: UUID): IO[Option[String]] = tokens.subOf(uid)
     def publicUrl: String = StuiLink.this.publicUrl
     def link(p: String): Option[LinkClient] = StuiLink.this.link
     def withUser(req: Request[IO])(f: UUID => IO[Response[IO]]): IO[Response[IO]] = interactive(req)(u => f(u.id))

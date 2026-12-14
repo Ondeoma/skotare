@@ -44,6 +44,12 @@ final class OAuthRoutes(users: UserStore, val sessions: SessionAuth, cfg: ApiCon
 
     def userId(s: Principal): UUID = s.user.id
 
+    // 許可の画面に出す名前と、連携元の login_hint と照らす IdP の sub
+    def account(uid: UUID): IO[Option[OAuthProvider.Account]] = users.oauthCodes.account(uid)
+
+    def tokenOwner(req: Request[IO], c: OAuthClient, token: String): IO[Option[UUID]] =
+      users.oauthCodes.issuedOwner(Crypto.sha256(token), c.id, "api_token", List("token_hash", "refresh_hash"))
+
     override def scopes(c: OAuthClient, requested: Option[String]): Option[List[String]] =
       OAuthProvider.requestedScopes(clientScopes(c), requested, List(TokenScope.Read))
 
