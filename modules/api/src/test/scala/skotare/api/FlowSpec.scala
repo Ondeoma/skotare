@@ -318,12 +318,37 @@ class FlowSpec extends munit.CatsEffectSuite {
       t <- login("山田 太郎", "yamada@example.com")
       me <- call(t, Method.GET, "/api/me").flatMap(json[MeDto])
       _ = assertEquals(me.name, "山田 太郎")
+      // セッションに持つのは要る項目だけ（ID トークン・メールアドレスは持たない）. アカウントの確かめの値はそこから読む
+      stored <- new UserStore(fixture().xa).sessionClaims(sbirds.auth.Crypto.sha256(t))
+      keys = stored.flatMap(io.circe.parser.parse(_).toOption).flatMap(_.asObject).map(_.keys.toSet)
+      _ = assert(keys.exists(k => Set("iss", "aud", "sub").subsetOf(k)), stored.toString)
+      _ = assert(keys.exists(_.subsetOf(sbirds.auth.AppNames.StoredClaims.toSet)), stored.toString)
+      _ = assertEquals(me.appNames.get(sbirds.auth.AppNames.SsoClient), Some("skotare"))
       out <- call(t, Method.POST, "/auth/logout").flatMap(json[Json])
-      url = out.hcursor.get[String]("redirect").getOrElse("")
-      _ = assert(url.startsWith(s"$issuer/logout?") && url.contains("id_token_hint="), url)
+      url = Uri.unsafeFromString(out.hcursor.get[String]("redirect").getOrElse(""))
+      // id_token_hint は渡さず、client_id で知らせる
+      _ = assert(url.renderString.startsWith(s"$issuer/logout?"), url.renderString)
+      _ = assertEquals(url.params.get("client_id"), Some("skotare"))
+      _ = assert(!url.params.contains("id_token_hint"), url.renderString)
       gone <- call(t, Method.GET, "/api/me")
       _ = assertEquals(gone.status, Status.Unauthorized)
     } yield ()
+  }
+
+  test("前の版が持った ID トークンそのもののセッションでも、アプリの一覧が読める") {
+    val e = fixture()
+    val users = new UserStore(e.xa)
+    val b64 = java.util.Base64.getUrlEncoder.withoutPadding()
+    val jwt = b64.encodeToString("{}".getBytes) + "." +
+      b64.encodeToString("""{"sbirds_apps":{"stui":"チャット"}}""".getBytes("UTF-8")) + ".c2ln"
+    for {
+      t <- login("前の版", "old@example.com")
+      me <- call(t, Method.GET, "/api/me").flatMap(json[MeDto])
+      old = sbirds.auth.Crypto.randomToken()
+      _ <-
+        users.createSession(sbirds.auth.Crypto.sha256(old), me.id, Some(jwt), java.time.Instant.now().plusSeconds(60))
+      oldMe <- call(old, Method.GET, "/api/me").flatMap(json[MeDto])
+    } yield assertEquals(oldMe.appNames.get("stui"), Some("チャット"))
   }
 
   test("不正な state・X-Skotare のない更新・未ログイン・入力の誤りは拒否する") {
