@@ -79,6 +79,7 @@ object Config {
         devLogin = devLogin,
         oauthClients = clients,
         stui = stui,
+        adminGroups = list("ADMIN_GROUPS").toSet,
         rateLimit = rate,
         version = version
       ),

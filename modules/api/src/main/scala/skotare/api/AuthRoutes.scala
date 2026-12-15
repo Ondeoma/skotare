@@ -84,7 +84,8 @@ final class AuthRoutes(oidc: Option[OidcClient], users: UserStore, val sessions:
         id.sub,
         id.name,
         id.email,
-        id.picture.filter(p => p.startsWith("https://") || p.startsWith("http://"))
+        id.picture.filter(p => p.startsWith("https://") || p.startsWith("http://")),
+        admin = id.groups.exists(cfg.adminGroups)
       ).flatMap { u =>
         if u.disabled then loginFailed(req, ErrorCode.UserDisabled)
         else AuthRoutes.this.loggedIn(u, Some(res.sessionClaims)).flatMap(c => AuthRoutes.this.redirect(back, Some(c)))
@@ -113,7 +114,8 @@ final class AuthRoutes(oidc: Option[OidcClient], users: UserStore, val sessions:
             s"dev:$name",
             name,
             c.get[String]("email").toOption.map(_.trim).filter(_.contains("@")),
-            None
+            None,
+            admin = true // 開発用のログイン（手元だけ）では、管理画面も試せるよう管理者にする
           )
           ck <- loggedIn(u, None)
           r <- Ok(Json.obj("redirect" -> SafePath.of(c.get[String]("returnTo").toOption).asJson)).map(_.addCookie(ck))

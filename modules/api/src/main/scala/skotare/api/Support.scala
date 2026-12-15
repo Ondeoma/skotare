@@ -15,7 +15,8 @@ final case class ApiConfig(cookieSecure: Boolean,
                            rateLimit: RateLimitConfig = RateLimitConfig(),
                            version: String = "dev",
                            oauthClients: List[OAuthClient] = Nil,
-                           stui: Option[sbirds.links.LinkConfig] = None)
+                           stui: Option[sbirds.links.LinkConfig] = None,
+                           adminGroups: Set[String] = Set.empty)
 
 /** APP_SECRET が要る操作の文言. */
 object AppSecret {

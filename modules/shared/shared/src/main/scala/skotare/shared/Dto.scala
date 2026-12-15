@@ -20,6 +20,7 @@ final case class UserBrief(id: UUID, name: String, email: Option[String], avatar
 
 /**
  * avatarUploaded は、自分で保存したアイコンがあるか（なければ avatarUrl は IdP の画像）.
+ * isAdmin は管理者（ADMIN_GROUPS の所属者. 管理画面の「エージェント」を扱える）.
  * appNames は sbirds のアプリの表示名（slug → 名前. 自身は "_self"）. Cookie のセッションで /api/me を読んだときだけ入る.
  */
 final case class MeDto(id: UUID,
@@ -28,7 +29,8 @@ final case class MeDto(id: UUID,
                        avatarUrl: Option[String],
                        timezone: String,
                        avatarUploaded: Boolean,
-                       appNames: Map[String, String] = Map.empty)
+                       appNames: Map[String, String] = Map.empty,
+                       isAdmin: Boolean = false)
   derives Encoder.AsObject, Decoder {
   def brief: UserBrief = UserBrief(id, name, email, avatarUrl)
 }

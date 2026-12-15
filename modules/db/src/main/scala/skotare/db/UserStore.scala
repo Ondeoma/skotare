@@ -6,6 +6,7 @@ import cats.syntax.all.*
 import doobie.*
 import doobie.implicits.*
 import doobie.postgres.implicits.*
+import sbirds.shared.AgentAccounts
 import skotare.shared.*
 
 import java.time.Instant
@@ -20,12 +21,13 @@ final case class User(id: UUID,
                       timezone: String,
                       disabled: Boolean,
                       avatarUploaded: Boolean,
-                      idpRevoked: Boolean = false) {
+                      idpRevoked: Boolean = false,
+                      isAdmin: Boolean = false) {
 
   /** 使える人（管理者が無効にしていない・IdP で止めていない）. */
   def active: Boolean = !disabled && !idpRevoked
 
-  def me: MeDto = MeDto(id, name, email, avatarUrl, timezone, avatarUploaded)
+  def me: MeDto = MeDto(id, name, email, avatarUrl, timezone, avatarUploaded, isAdmin = isAdmin)
   def brief: UserBrief = me.brief
 }
 
@@ -52,18 +54,26 @@ final case class OAuthIssue(userId: UUID,
 final class UserStore(xa: Transactor[IO]) extends SessionTxStore(xa) {
 
   private val cols = fr"app_user.id, sub, name, email," ++ UserCols.avatar("app_user") ++
-    fr", timezone, disabled, avatar_version is not null, idp_revoked_at is not null"
+    fr", timezone, disabled, avatar_version is not null, idp_revoked_at is not null, is_admin"
 
   /**
    * ログインのたびに作成・更新する（名前・メール・アイコンは IdP の値に合わせる）.
    * ログインできた（IdP が使ってよいと判断した）ので、IdP で止めた印は外す（管理者が付けた disabled は変えない）.
    */
-  def upsert(sub: String, name: String, email: Option[String], avatar: Option[String]): IO[User] = tx(
-    (fr"""insert into app_user (id, sub, name, email, avatar_url, last_login_at) values (${UUID.randomUUID()}, $sub, $name, $email, $avatar, now())
-          on conflict (sub) do update set name = excluded.name, email = excluded.email,
-            avatar_url = excluded.avatar_url, last_login_at = now(), idp_revoked_at = null, idp_revoked_reason = null
-          returning""" ++ cols).query[User].unique
-  )
+  def upsert(sub: String,
+             name: String,
+             email: Option[String],
+             avatar: Option[String],
+             admin: Boolean = false): IO[User] =
+    if AgentAccounts.isAgent(sub) then IO.raiseError(new IllegalArgumentException("エージェント専用アカウントではログインできません"))
+    else
+      tx(
+        (fr"""insert into app_user (id, sub, name, email, avatar_url, is_admin, last_login_at)
+              values (${UUID.randomUUID()}, $sub, $name, $email, $avatar, $admin, now())
+              on conflict (sub) do update set name = excluded.name, email = excluded.email, avatar_url = excluded.avatar_url,
+                is_admin = excluded.is_admin, last_login_at = now(), idp_revoked_at = null, idp_revoked_reason = null
+              returning""" ++ cols).query[User].unique
+      )
 
   def find(id: UUID): IO[Option[User]] = tx(findC(id))
 
@@ -242,5 +252,5 @@ final class UserStore(xa: Transactor[IO]) extends SessionTxStore(xa) {
   def idpRestore(sub: String): IO[Unit] = tx(idp.restore(sub)).void
 
   /** IdP との照らし合わせの対象（利用者の sub. 止めた人も含む. 開発用のログインの人は除く）. */
-  def oidcSubs: IO[List[String]] = tx(idp.subs())
+  def oidcSubs: IO[List[String]] = tx(idp.subs(List(IdpRevokeSql.DevPrefix, AgentAccounts.Prefix)))
 }

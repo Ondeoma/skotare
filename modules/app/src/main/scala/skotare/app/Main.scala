@@ -127,7 +127,7 @@ object Main extends IOApp.Simple {
         )
         // 受け口はログインを求める認証より前に（sruru からの要求. 署名付きの JWT で確かめる）
         all = UserEventRoutes.optional(oidc, idpEvents) <+>
-          ApiRoutes(oidc, users, sess, cfg.api, domain, Some(pushStore -> push)) <+>
+          ApiRoutes(oidc, users, sess, cfg.api, domain, Some(pushStore -> push), new AgentRoutes(xa, sess).routes) <+>
           Health.routes(Database.ping(xa)) <+> RumRoutes.routes <+> web.getOrElse(HttpRoutes.empty[IO])
         // セキュリティのヘッダーは、見つからない 404・内部エラーの 500 にも付ける
         httpApp <- HttpTelemetry(

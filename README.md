@@ -36,6 +36,9 @@ Scala 3（http4s・doobie・PostgreSQL）、画面は Scala.js + [Scalactive](ht
 - **アイコン**: 設定で画像を登録できる（正方形に切り取って縮める）。登録しない人は IdP のアイコンか名前の1文字目
 - **API・AI**: REST API（API トークン. 参照のみ・読み書き）、MCP（`get_status`・`list_monitors`・`get_monitor`・`test_monitor`・`create_monitor`・
   `update_monitor`・`pause_monitor`・`resume_monitor`・`check_now`・`delete_monitor`・`list_incidents`・`list_status_pages`・`call_api` など）
+- **エージェント専用アカウント**: 管理者（`ADMIN_GROUPS` の所属者）が「設定 → エージェント」で、skakapo などの AI エージェントが MCP で使う、
+  ログインしないアカウントを作り、キーを発行する（キーはいつも参照のみで、発行したときに一度だけ表示する。保存はハッシュだけ）。
+  監視の一覧・状態・障害の履歴・ステータスページを読め、変更のツールは使えず一覧にも出ない。作成・キーの発行などの操作はサーバーのログに残す
 - **観測**（[skorimako](https://github.com/Ondeoma/skorimako)）: ログ・メトリクス・トレースを OTLP で送る。確認ごとのスパン（`monitor.check`）、確認の数と応答時間の分布、停止・復旧の数、拠点の健全性の変化の数、
   送った通知の数、監視・停止・障害・時刻を過ぎた監視・送れていない通知・動いているノード・健全でない拠点の数（ゲージ）。画面のブラウザの観測（RUM）
 
@@ -107,6 +110,7 @@ DB はすべての拠点から届く場所に置き、冗長にします（DB �
 | `OIDC_ISSUER` / `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` | OIDC。IdP には Redirect URI `${PUBLIC_URL}/auth/callback`、ログアウト後の戻り先 `${PUBLIC_URL}/` を登録する。sruru のアプリの設定で `user_update_uri` に `${PUBLIC_URL}/auth/user-events` を登録すると、sruru で使えなくなった人（無効化・グループから外れた・同意の取り消し・削除）を自動で止め、戻したら戻す（1 日 1 回の照らし合わせもある。API トークン・連携のトークンは消さずに断る） |
 | `OIDC_SCOPES` | 要求するスコープ（既定 `openid profile email`） |
 | `OIDC_GROUPS_CLAIM` / `OIDC_ALLOWED_GROUPS` | 所属グループのクレーム名（既定 `groups`）と、ログインを許すグループ（カンマ区切り。OIDC を使うときは必須） |
+| `ADMIN_GROUPS` | 管理者にする IdP のグループ（カンマ区切り。ログインのたびに決め直す）。管理者はエージェント専用アカウントを扱える。未設定なら管理者はいない（開発用のログインでは全員が管理者） |
 | `OIDC_ALLOW_ANY_USER` | `true` なら `OIDC_ALLOWED_GROUPS` なしで IdP のだれでもログインできる（監視を通して内部のネットワークを調べられるので、IdP を自分の組織に限るときだけ） |
 | `SESSION_DAYS` | ログインの有効日数（既定 14） |
 | `HTTP_PORT` | 待ち受けるポート（既定 8080） |

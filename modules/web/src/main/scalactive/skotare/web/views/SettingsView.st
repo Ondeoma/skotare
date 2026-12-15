@@ -6,7 +6,7 @@ import skotare.web.parts.*
 import org.scalajs.dom
 
 
-// 設定: アイコン・名前（サーバー）、画面の色・プッシュ通知（この端末）、連携しているサービス（OAuth）、API トークン・MCP
+// 設定: アイコン・名前（サーバー）、画面の色・プッシュ通知（この端末）、連携しているサービス（OAuth）、API トークン・MCP、エージェント専用アカウント（管理者）
 case class State(name: RV[String] = RV(Store.me.v.map(_.name).getOrElse("")),
                  theme: RV[String] = RV(Theme.current.v))
 
@@ -24,6 +24,9 @@ def save(s: State): Unit =
   }
 
 // ---------------------------------------------------------------- アイコン
+
+// 管理者（ADMIN_GROUPS の所属者）だけに、エージェント専用アカウントの管理を出す
+def isAdmin = Store.me.mapC(_.exists(_.isAdmin))
 
 def uploaded = Store.me.mapC(_.exists(_.avatarUploaded))
 
@@ -72,6 +75,7 @@ def removeAvatar(): Unit =
     </section>
     <ConnectedApps />
     <ApiTokenSettings mcpName="skotare" curlPath="/api/monitors" writeLabel="読み書き（監視・通知先・ステータスページの変更もできる）" about="監視の様子を聞いたり監視を作ったりできます。" tools="全体の様子、監視の一覧・詳細・試す・作成・変更・一時停止・再開・今すぐ確かめる・削除、障害の一覧、ステータスページの一覧、任意の REST API の呼び出し。" />
+    <AgentAccountsAdmin v-if="isAdmin" service="skotare" reads="監視の一覧・状態・障害の履歴・ステータスページ" />
   </div>
 </template>
 

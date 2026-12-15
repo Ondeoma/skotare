@@ -53,6 +53,7 @@ class FlowSpec extends munit.CatsEffectSuite {
   private val apiCfg = ApiConfig(
     cookieSecure = false,
     publicUrl = "http://localhost:8114",
+    adminGroups = Set("ops-admin"),
     oauthClients = List(
       OAuthClient("skakapo", "skakapo-test-secret-0123456789", agentCb, "skakapo", List("read", "write")),
       OAuthClient("viewer", "viewer-test-secret-0123456789", "https://viewer.example.com/cb", "閲覧アプリ", List("read"))
@@ -242,7 +243,8 @@ class FlowSpec extends munit.CatsEffectSuite {
         users,
         sess,
         apiCfg,
-        ApiRoutes.domain(monitors, notifiers, pages, nodes, senders, box, sess, announcer, Some(stui), loopback)
+        ApiRoutes.domain(monitors, notifiers, pages, nodes, senders, box, sess, announcer, Some(stui), loopback),
+        extra = new AgentRoutes(xa, sess).routes
       ).orNotFound
       Env(idp.routes.orNotFound, app, xa, worker, monitors, nodes, s"http://127.0.0.1:${srv.address.port.value}/health")
     }
@@ -254,7 +256,7 @@ class FlowSpec extends munit.CatsEffectSuite {
     r.headers.get[Location].map(_.uri).getOrElse(fail(s"no Location (${r.status})"))
 
   /** IdP でログインして、セッションの Cookie を受け取る. */
-  private def login(name: String, email: String): IO[String] = {
+  private def login(name: String, email: String, groups: String = "staff"): IO[String] = {
     val e = fixture()
     for {
       r1 <- e.app.run(Request[IO](Method.GET, uri"/auth/login?returnTo=/incidents"))
@@ -263,7 +265,7 @@ class FlowSpec extends munit.CatsEffectSuite {
       _ = assertEquals(auth.params.get("code_challenge_method"), Some("S256"))
       form =
         UrlForm(List("client_id", "redirect_uri", "state", "nonce", "code_challenge").map(k => k -> auth.params(k)) ++
-          List("name" -> name, "email" -> email)*)
+          List("name" -> name, "email" -> email, "groups" -> groups)*)
       r2 <- e.idp.run(Request[IO](Method.POST, uri"/authorize").withEntity(form))
       cb = location(r2)
       // ログインを始めたブラウザの印がなければ断る（ログイン CSRF）
@@ -929,6 +931,63 @@ class FlowSpec extends munit.CatsEffectSuite {
       st <- rpc(ro.token, "tools/call", Json.obj("name" -> "get_status".asJson))
       text = st.hcursor.downField("result").downField("content").downArray.get[String]("text").getOrElse("")
       _ = assert(text.contains("正常") && text.contains("ノード"), text)
+    } yield ()
+  }
+
+  test("エージェント専用アカウント: 管理者だけが作り、参照のみのキーで MCP の読むツールだけを使える. 止めるとキーは使えない") {
+    val rpc = (tok: String, method: String, params: Json) => mcp(tok, method, params).flatMap(json[Json])
+    def toolNames(j: Json) =
+      j.hcursor.downField(
+        "result"
+      ).downField("tools").as[List[Json]].getOrElse(Nil).flatMap(_.hcursor.get[String]("name").toOption)
+    for {
+      plain <- login("一般の人", "plain@example.com")
+      admin <- login("管理者", "admin@example.com", "staff,ops-admin")
+      me <- call(admin, Method.GET, "/api/me").flatMap(json[MeDto])
+      _ = assert(me.isAdmin)
+      denied <- call(plain, Method.POST, "/api/admin/agents", Some(sbirds.shared.CreateAgentReq("x").asJson))
+      _ = assertEquals(denied.status, Status.Forbidden)
+      a <- call(admin, Method.POST, "/api/admin/agents", Some(sbirds.shared.CreateAgentReq(" skakapo ").asJson))
+        .flatMap(json[sbirds.shared.AgentAccountDto])
+      _ = assertEquals(a.name, "skakapo")
+      k <- call(
+        admin,
+        Method.POST,
+        s"/api/admin/agents/${a.id}/keys",
+        Some(sbirds.shared.CreateAgentKeyReq("大阪", Some(30)).asJson)
+      )
+        .flatMap(json[sbirds.shared.CreatedAgentKeyDto])
+      _ = assert(k.key.startsWith("skotare_") && k.info.expiresAt.isDefined)
+      // キーで管理の API は使えない（画面のセッションだけ）
+      viaKey <- bearer(k.key, Method.GET, "/api/admin/agents")
+      _ = assertEquals(viaKey.status, Status.Forbidden)
+      tl <- rpc(k.key, "tools/list", Json.obj())
+      names = toolNames(tl)
+      _ = assert(names.contains("get_status") && names.contains("list_incidents"), names)
+      _ = assert(!names.contains("create_monitor") && !names.contains("delete_monitor"), names)
+      st <- rpc(k.key, "tools/call", Json.obj("name" -> "get_status".asJson))
+      _ = assertEquals(st.hcursor.downField("result").get[Boolean]("isError").toOption, Some(false), st.noSpaces)
+      w <- bearer(k.key, Method.POST, "/api/monitors", Some(httpMonitor("x", "https://example.com").asJson))
+      _ = assertEquals(w.status, Status.Forbidden)
+      // 専用アカウントの sub ではログインできず、IdP との照らし合わせにも入れない
+      subs <- new UserStore(fixture().xa).oidcSubs
+      _ = assert(!subs.exists(_.startsWith("agent:")), subs)
+      off <- call(
+        admin,
+        Method.PATCH,
+        s"/api/admin/agents/${a.id}",
+        Some(sbirds.shared.UpdateAgentReq(disabled = Some(true)).asJson)
+      )
+      _ = assertEquals(off.status, Status.Ok)
+      gone <- mcp(k.key, "tools/list")
+      _ = assertEquals(gone.status, Status.Unauthorized)
+      more <-
+        call(admin, Method.POST, s"/api/admin/agents/${a.id}/keys", Some(sbirds.shared.CreateAgentKeyReq("2").asJson))
+      _ = assertEquals(more.status, Status.Conflict)
+      rv <- call(admin, Method.DELETE, s"/api/admin/agents/${a.id}/keys/${k.info.id}")
+      _ = assertEquals(rv.status, Status.NoContent)
+      list <- call(admin, Method.GET, "/api/admin/agents").flatMap(json[List[sbirds.shared.AgentAccountDto]])
+      _ = assertEquals(list.find(_.id == a.id).map(x => (x.disabled, x.keys)), Some((true, Nil)))
     } yield ()
   }
 
