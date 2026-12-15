@@ -66,11 +66,24 @@ self.addEventListener('push', (e) => {
   let d = {}
   try { d = e.data ? e.data.json() : {} } catch (err) { d = { title: e.data ? e.data.text() : '' } }
   const title = d.title || self.registration.scope
-  e.waitUntil(self.registration.showNotification(title, {
-    body: d.body || '', tag: d.tag || undefined, renotify: !!d.tag, icon: '/icon-192.png', badge: '/icon-192.png',
-    data: { url: d.url || '/' }
-  }))
+  e.waitUntil(Promise.all([
+    self.registration.showNotification(title, {
+      body: d.body || '', tag: d.tag || undefined, renotify: !!d.tag, icon: '/icon-192.png', badge: '/icon-192.png',
+      data: { url: d.url || '/' }
+    }),
+    appBadge(d.badge)
+  ]))
 })
+
+// インストールした Web アプリのアイコンに印を付ける（Badging API）. 画面が開いていれば、画面が正しい数を出すので触らない.
+// ペイロードに badge（未読の数）があればその数、なければ数のない印にする
+function appBadge(n) {
+  if (!self.navigator.setAppBadge) return Promise.resolve()
+  return self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((cs) => {
+    if (cs.length > 0) return
+    return typeof n === 'number' ? self.navigator.setAppBadge(n) : self.navigator.setAppBadge()
+  }).catch(() => {})
+}
 
 // 通知を押したら、開いている画面をそのページにする（なければ新しく開く）
 self.addEventListener('notificationclick', (e) => {
