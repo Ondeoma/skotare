@@ -19,15 +19,21 @@ import scala.concurrent.duration.*
 
 object Senders {
 
-  /** 送れなかった理由（短く. 相手の応答の本文や内部の詳細は含めない）. */
+  /** 送れなかった理由（短く. 相手の応答の本文や内部の詳細、宛先のホスト・IP は含めない）. */
   def describe(e: Throwable): String = e match {
-    case sbirds.net.NetGuard.Rejected.Internal(h) =>
-      s"内部のアドレス（$h）には送れません（管理者が NOTIFY_ALLOW_INTERNAL で許したホストだけ送れます）"
+    case sbirds.net.NetGuard.Rejected.Internal(_) =>
+      "内部のアドレスには送れません（管理者が NOTIFY_ALLOW_INTERNAL で許したホストだけ送れます）"
     case r: sbirds.net.NetGuard.Rejected => r.message
     case _: java.util.concurrent.TimeoutException => "時間内に応答がありません"
     case _: java.net.ConnectException | _: java.nio.channels.UnresolvedAddressException => "接続できません"
     case _: IllegalArgumentException | _: IllegalStateException => Option(e.getMessage).getOrElse("設定が正しくありません")
     case _ => Option(e.getMessage).filter(_.startsWith("HTTP ")).getOrElse(e.getClass.getSimpleName)
+  }
+
+  /** ログに出す詳しい理由（断った宛先のホストも入れる. 画面や送信の記録には describe を使う）. */
+  def detail(e: Throwable): String = e match {
+    case r: sbirds.net.NetGuard.Rejected => r.detail
+    case _ => String.valueOf(e.getMessage)
   }
 }
 

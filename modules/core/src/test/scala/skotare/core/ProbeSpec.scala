@@ -196,7 +196,8 @@ class ProbeSpec extends munit.CatsEffectSuite {
         _ = assert(stay.ok, stay.message)
         // 許していない内部のアドレスへのリダイレクトは断る（メタデータ・ほかのループバック）
         meta <- run(MonitorConfig(url = s"$base/to?u=http://169.254.169.254/latest/meta-data"))
-        _ = assert(!meta.ok && meta.message.contains("内部のアドレス（169.254.169.254）"), meta.message)
+        // 断った文言には行き先のアドレスを入れない
+        _ = assert(!meta.ok && meta.message.contains("内部のアドレス") && !meta.message.contains("169.254"), meta.message)
         lo <- run(MonitorConfig(url = s"$base/to?u=http://127.0.0.2:$port/ok"))
         _ = assert(!lo.ok && lo.message.contains("内部のアドレス"), lo.message)
         // http・https 以外へはたどらない（302 のまま）
@@ -316,7 +317,8 @@ class ProbeSpec extends munit.CatsEffectSuite {
     val c = MonitorConfig(host = "db.internal", recordType = "TXT")
     for {
       r <- Probe.run(Kind.Dns, c, 2.seconds, lookup = internal)
-      _ = assert(!r.ok && r.message.contains("内部のアドレス（db.internal）"), r.message)
+      // 断った文言には宛先の名前を入れない
+      _ = assert(!r.ok && r.message.contains("内部のアドレス") && !r.message.contains("db.internal"), r.message)
       // 許可リストの範囲なら引ける（答えの確かめも通る）
       allowed = sbirds.net.NetGuard.Policy.allowList(List("10.0.0.0/8")).toOption.get
       _ = assert(!Probe.internalAnswer(c.copy(recordType = "A"), allowed)(List("10.0.0.5")))

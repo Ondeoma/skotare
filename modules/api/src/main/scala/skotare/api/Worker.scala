@@ -123,7 +123,10 @@ final class Worker(monitors: MonitorStore,
     senders.send(item.notifier, item.payload).attempt.flatMap {
       case Right(_) => notifiers.sent(item.id).as(true)
       case Left(e) =>
-        Log.report(ErrorCode.NotificationSendFailed, s"${item.notifier.name} (${item.attempts}): ${e.getMessage}") *>
+        Log.report(
+          ErrorCode.NotificationSendFailed,
+          s"${item.notifier.name} (${item.attempts}): ${Senders.detail(e)}"
+        ) *>
           Metrics.count("skotare.notifications.failed", "kind" -> item.notifier.kind) *>
           notifiers.failed(item.id, item.attempts, Senders.describe(e)).as(false)
     }

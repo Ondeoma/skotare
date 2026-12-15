@@ -67,14 +67,14 @@ object Probe {
       .handleError(e => ProbeResult(false, None, describe(e)))
   }
 
-  /** 例外を、画面に出す短い説明にする. */
+  /** 例外を、画面に出す短い説明にする（宛先のホスト・IP は入れない. リダイレクトの行き先などから内部のネットワークの様子を漏らさない）. */
   def describe(e: Throwable): String = e match {
-    case Rejected.Internal(h) => s"内部のアドレス（$h）は監視できません（管理者が PROBE_ALLOW_INTERNAL で許したホストだけ監視できます）"
+    case Rejected.Internal(_) => "内部のアドレスは監視できません（管理者が PROBE_ALLOW_INTERNAL で許したホストだけ監視できます）"
     case r: Rejected => r.message
     case _: TooManyRedirects => s"リダイレクトが多すぎます（${MaxRedirects}回まで）"
     case _: java.util.concurrent.TimeoutException | _: java.net.SocketTimeoutException => "時間内に応答がありません"
-    case _: java.net.UnknownHostException => s"ホストが見つかりません（${e.getMessage}）"
-    case _: java.net.ConnectException => s"接続できません（${Option(e.getMessage).getOrElse("接続を拒否されました")}）"
+    case _: java.net.UnknownHostException => "ホストが見つかりません"
+    case _: java.net.ConnectException => "接続できません（接続を拒否されました）"
     case _: javax.net.ssl.SSLException => s"TLS のエラー: ${e.getMessage}"
     case _: javax.naming.NameNotFoundException => "名前が見つかりません（NXDOMAIN）"
     case _ => Option(
