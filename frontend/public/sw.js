@@ -61,7 +61,7 @@ function prune(html) {
   }).map((k) => c.delete(k)))))
 }
 
-// プッシュ通知（サーバーが暗号化して送ったもの）: { title, body, url, tag }
+// プッシュ通知（サーバーが暗号化して送ったもの）: { title, body, url, tag, badge, open }
 self.addEventListener('push', (e) => {
   let d = {}
   try { d = e.data ? e.data.json() : {} } catch (err) { d = { title: e.data ? e.data.text() : '' } }
@@ -69,14 +69,14 @@ self.addEventListener('push', (e) => {
   e.waitUntil(Promise.all([
     self.registration.showNotification(title, {
       body: d.body || '', tag: d.tag || undefined, renotify: !!d.tag, icon: '/icon-192.png', badge: '/icon-192.png',
-      data: { url: d.url || '/' }
+      data: { url: d.url || '/', open: d.open || 'new' }
     }),
     appBadge(d.badge)
   ]))
 })
 
 // インストールした Web アプリのアイコンに印を付ける（Badging API）. 画面が開いていれば、画面が正しい数を出すので触らない.
-// ペイロードに badge（未読の数）があればその数、なければ数のない印にする
+// ペイロードに badge（未読の数）があればその数（0 なら消す）、なければ数のない印にする
 function appBadge(n) {
   if (!self.navigator.setAppBadge) return Promise.resolve()
   return self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((cs) => {
@@ -85,14 +85,33 @@ function appBadge(n) {
   }).catch(() => {})
 }
 
-// 通知を押したら、開いている画面をそのページにする（なければ新しく開く）
+// 通知を押したら、そのページを開く. 開き方は個人設定（ペイロードの open）:
+//   new（既定）: 常に新しいタブ（ウィンドウ）で開く
+//   focus: 開いている画面があれば前に出し、画面の中でそのページに切り替える（Pwa.register が受ける. 答えが無ければ読み込み直す.
+//          それもできなければ新しく開く）. 無ければ新しく開く
 self.addEventListener('notificationclick', (e) => {
   e.notification.close()
-  const url = new URL((e.notification.data && e.notification.data.url) || '/', self.location.origin)
+  const data = e.notification.data || {}
+  const url = new URL(data.url || '/', self.location.origin)
   if (url.origin !== self.location.origin) return
+  if (data.open !== 'focus') { e.waitUntil(self.clients.openWindow(url.href)); return }
   e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((cs) => {
-    const c = cs.find((x) => new URL(x.url).origin === url.origin)
-    if (c) return c.focus().then((w) => (w && 'navigate' in w ? w.navigate(url.href) : null)).catch(() => self.clients.openWindow(url.href))
-    return self.clients.openWindow(url.href)
+    const same = cs.filter((x) => new URL(x.url).origin === url.origin)
+    const c = same.find((x) => x.focused) || same.find((x) => x.visibilityState === 'visible') || same[0]
+    if (!c) return self.clients.openWindow(url.href)
+    return c.focus().catch(() => c).then(() => openInClient(c, url)).then((ok) => {
+      if (ok) return null
+      return 'navigate' in c ? c.navigate(url.href) : self.clients.openWindow(url.href)
+    }).catch(() => self.clients.openWindow(url.href))
   }))
 })
+
+// 開いている画面に、画面の中で切り替えるよう頼む（1.5 秒のうちに答えが無ければ false）
+function openInClient(c, url) {
+  return new Promise((resolve) => {
+    const ch = new MessageChannel()
+    const t = setTimeout(() => resolve(false), 1500)
+    ch.port1.onmessage = () => { clearTimeout(t); resolve(true) }
+    try { c.postMessage({ type: 'sbirds-open', url: url.pathname + url.search + url.hash }, [ch.port2]) } catch (err) { clearTimeout(t); resolve(false) }
+  })
+}
