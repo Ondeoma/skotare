@@ -21,7 +21,7 @@ object ApiRoutes {
       push.fold(HttpRoutes.empty[IO])((store, service) => new PushRoutes(store, service, sess).routes)
     // 本文は MaxBody まで（大きな本文でメモリを使い切らせない. アイコンの 1MB より大きくしておく）. 超えていれば 413
     val all = BodyLimit(MaxBody, ErrorCode.RequestTooLarge)(
-      rest <+> new McpRoutes(rest, sess, cfg.publicUrl, cfg.version).routes
+      rest <+> new McpRoutes(rest, sess, cfg.publicUrl, cfg.version, McpRoutes.oauth(oidc, cfg.publicUrl)).routes
     )
     // セキュリティのヘッダーは、起動するところ（Main）でアプリ全体に付ける
     // IP ごとの回数の制限（数え方は全サービス共通. sbirds-lib の RateLimit.standard）

@@ -80,6 +80,11 @@ final class UserStore(xa: Transactor[IO]) extends SessionTxStore(xa) {
   def findC(id: UUID)
     : ConnectionIO[Option[User]] = (fr"select" ++ cols ++ fr"from app_user where id = $id").query[User].option
 
+  /** IdP の sub の、使える利用者（無効・IdP で停止中・エージェント専用アカウントは除く）. MCP の OAuth のトークンの持ち主を引く. */
+  def usableBySub(sub: String): IO[Option[User]] =
+    if AgentAccounts.isAgent(sub) then IO.pure(None)
+    else tx((fr"select" ++ cols ++ fr"from app_user where sub = $sub").query[User].option).map(_.filter(_.active))
+
   def updateMe(id: UUID, name: Option[String], timezone: Option[String]): IO[Unit] = tx {
     val sets =
       List(name.map(_.trim).filter(_.nonEmpty).map(v => fr"name = $v"), timezone.map(v => fr"timezone = $v")).flatten

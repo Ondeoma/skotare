@@ -10,7 +10,7 @@ import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.ember.server.EmberServerBuilder
 import sbirds.http.ServerTls.buildWithTls
 import skotare.api.*
-import sbirds.auth.{OidcClient, OidcConfig}
+import sbirds.auth.{McpAccessTokens, OidcClient, OidcConfig}
 import sbirds.links.IntegrationTokenStore
 import skotare.auth.SecretBox
 import skotare.db.*
@@ -58,7 +58,8 @@ object Main extends IOApp.Simple {
         http <- EmberClientBuilder.default[IO].withTimeout(30.seconds).build.map(HttpClientTelemetry(_))
         oidc <- Resource.eval(cfg.oidc.traverse(OidcClient.create(_, http)))
         users = new UserStore(xa)
-        sess = new SessionAuth(users, cfg.api)
+        // MCP の OAuth（sruru が resource を指定されて出した JWT）. リソースのメタデータは ApiRoutes で McpRoutes に渡す
+        sess = new SessionAuth(users, cfg.api, oidc.map(new McpAccessTokens(_, McpRoutes.resource(cfg.api.publicUrl))))
         box = cfg.appSecret.map(SecretBox(_, sbirds.auth.SecretBox.previous(sys.env.get("APP_SECRET_PREVIOUS"))))
         monitors = new MonitorStore(xa)
         notifiers = new NotifierStore(xa)
