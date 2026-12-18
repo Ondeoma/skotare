@@ -67,6 +67,7 @@ def navClass(p: String) = Router.href.mapC { h =>
       <RouterLink v-for="n in nav" :to="n._1" :class="navClass(n._1)">{{ n._2 }}<span v-if='n._1 == "/incidents" && hasDown.v' class="badge">{{ downCount }}</span></RouterLink>
     </nav>
     <div class="spacer"></div>
+    <AppSwitcher />
     <div class="me">
       <button class="ghost me-btn" @click="s.menu := !s.menu.v"><Avatar :user="Store.meBrief.v" :size="30" /></button>
       <div v-if="s.menu" class="menu-bg" @click="s.menu := false"></div>
