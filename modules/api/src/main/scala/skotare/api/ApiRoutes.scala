@@ -15,8 +15,10 @@ object ApiRoutes {
             cfg: ApiConfig,
             domain: HttpRoutes[IO],
             push: Option[(sbirds.push.PushStore, sbirds.push.PushService)] = None,
-            extra: HttpRoutes[IO] = HttpRoutes.empty[IO]): HttpRoutes[IO] = {
-    val rest = new AuthRoutes(oidc, users, sess, cfg).routes <+> new OAuthRoutes(users, sess, cfg).routes <+>
+            extra: HttpRoutes[IO] = HttpRoutes.empty[IO],
+            avatarSync: sbirds.http.AvatarSync = sbirds.http.AvatarSync.none): HttpRoutes[IO] = {
+    val rest = new AuthRoutes(oidc, users, sess, cfg, avatarSync).routes <+>
+      new OAuthRoutes(users, sess, cfg).routes <+>
       ApiCatalog.routes <+> domain <+> extra <+>
       push.fold(HttpRoutes.empty[IO])((store, service) => new PushRoutes(store, service, sess).routes)
     // 本文は MaxBody まで（大きな本文でメモリを使い切らせない. アイコンの 1MB より大きくしておく）. 超えていれば 413

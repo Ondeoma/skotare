@@ -10,14 +10,14 @@ import org.http4s.ember.client.EmberClientBuilder
 import org.http4s.ember.server.EmberServerBuilder
 import sbirds.http.ServerTls.buildWithTls
 import skotare.api.*
-import sbirds.auth.{McpAccessTokens, OidcClient, OidcConfig}
+import sbirds.auth.{IdpDirectory, McpAccessTokens, OidcClient, OidcConfig}
 import sbirds.links.IntegrationTokenStore
 import skotare.auth.SecretBox
 import skotare.db.*
 import sbirds.observe.{HttpClientTelemetry, HttpTelemetry, Log, Metrics, RumRoutes, Telemetry}
 import sbirds.push.{PushService, PushStore}
 import skotare.core.ErrorCode
-import sbirds.http.{Errors, Health, SecretRewrap, SecurityHeaders, Spa, UserEventRoutes, UserReconciler}
+import sbirds.http.{AvatarSync, Errors, Health, SecretRewrap, SecurityHeaders, Spa, UserEventRoutes, UserReconciler}
 
 import scala.concurrent.duration.*
 
@@ -110,6 +110,9 @@ object Main extends IOApp.Simple {
         // IdP（sruru）で使えなくなった人を止める（知らせの受け口と、取りこぼしの保険の 1 日 1 回の照らし合わせ. OIDC のときだけ）
         idpEvents = new IdpUserEvents(users)
         _ <- UserReconciler.optional(oidc, http, lock, idpEvents)(users.oidcSubs).background
+        // アイコンの sruru との連携の設定を定期的に読む（OIDC なしなら常に無効）
+        avatarSync = new AvatarSync(new IdpDirectory(http, cfg.oidc))
+        _ <- avatarSync.poll()().background
         _ <- worker.run.background
         // 保存した連携のトークンが、連携を始めた利用者のものかを確かめる（別のアカウントで許可されたものを消す）
         _ <- stui.accountCheck(lock).background
@@ -128,7 +131,16 @@ object Main extends IOApp.Simple {
         )
         // 受け口はログインを求める認証より前に（sruru からの要求. 署名付きの JWT で確かめる）
         all = UserEventRoutes.optional(oidc, idpEvents) <+>
-          ApiRoutes(oidc, users, sess, cfg.api, domain, Some(pushStore -> push), new AgentRoutes(xa, sess).routes) <+>
+          ApiRoutes(
+            oidc,
+            users,
+            sess,
+            cfg.api,
+            domain,
+            Some(pushStore -> push),
+            new AgentRoutes(xa, sess).routes,
+            avatarSync
+          ) <+>
           Health.routes(Database.ping(xa)) <+> RumRoutes.routes <+> web.getOrElse(HttpRoutes.empty[IO])
         // セキュリティのヘッダーは、見つからない 404・内部エラーの 500 にも付ける
         httpApp <- HttpTelemetry(

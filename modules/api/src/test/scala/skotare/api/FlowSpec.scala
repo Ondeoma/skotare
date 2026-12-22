@@ -337,6 +337,31 @@ class FlowSpec extends munit.CatsEffectSuite {
     } yield ()
   }
 
+  test("アイコンの sruru との連携: 連携中は保存したアイコンでなく IdP のアイコンを出し、やめると元に戻る") {
+    val picture = "https://sruru.test/avatars/1"
+    val users = new UserStore(fixture().xa)
+    def get(id: UUID) = users.find(id).map(_.getOrElse(fail("利用者がいない")))
+    (for {
+      u <- users.upsert(s"test:${UUID.randomUUID()}", "連携 太郎", None, Some(picture))
+      _ <- users.saveAvatar(u.id, "image/png", Array[Byte](1, 2, 3))
+      local <- get(u.id)
+      _ = assert(local.avatarUrl.exists(_.startsWith(s"/api/users/${u.id}/avatar?v=")), local.avatarUrl)
+      _ = assert(local.avatarUploaded && !local.me.avatarSynced)
+      _ <- IO(sbirds.db.IdpAvatar.set(true))
+      on <- get(u.id)
+      _ = assertEquals(on.avatarUrl, Some(picture))
+      _ = assert(!on.avatarUploaded && on.me.avatarSynced)
+      // sruru に送ったあとは、版を付けた IdP の URL になる（保存したアイコンはそのまま）
+      _ <- users.bustIdpAvatar(u.id, java.time.Instant.ofEpochSecond(100))
+      busted <- get(u.id)
+      _ = assertEquals(busted.avatarUrl, Some(s"$picture?v=100"))
+      _ <- IO(sbirds.db.IdpAvatar.set(false))
+      off <- get(u.id)
+      _ = assertEquals(off.avatarUrl, local.avatarUrl)
+      _ = assert(off.avatarUploaded && !off.me.avatarSynced)
+    } yield ()).guarantee(IO(sbirds.db.IdpAvatar.set(false)))
+  }
+
   test("前の版が持った ID トークンそのもののセッションでも、アプリの一覧が読める") {
     val e = fixture()
     val users = new UserStore(e.xa)

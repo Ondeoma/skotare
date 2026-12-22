@@ -29,6 +29,8 @@ def save(s: State): Unit =
 def isAdmin = Store.me.mapC(_.exists(_.isAdmin))
 
 def uploaded = Store.me.mapC(_.exists(_.avatarUploaded))
+/** アイコンを sruru と連携している（上げる・消すと sruru のアイコンが変わる）. */
+def synced = Store.me.mapC(_.exists(_.avatarSynced))
 
 def avatarDone(me: MeDto, msg: String): Unit = {
   Store.me := Some(me)
@@ -39,7 +41,11 @@ def avatarDone(me: MeDto, msg: String): Unit = {
 def pickAvatar(e: dom.Event): Unit = Images.pickAvatar(e)(Api.uploadAvatar)(me => avatarDone(me, "アイコンを保存しました"))
 
 def removeAvatar(): Unit =
-  Dialog.confirm("保存したアイコンを消しますか？（ログインの仕組みから受け取った画像か、名前の1文字目の表示に戻ります）", "消す") {
+  Dialog.confirm(
+    if synced.v then "sruru のアイコンを消しますか？（sruru とほかのサービスのアイコンも消えます）"
+    else "保存したアイコンを消しますか？（ログインの仕組みから受け取った画像か、名前の1文字目の表示に戻ります）",
+    "消す"
+  ) {
     Toasts.report(Api.deleteAvatar())(me => avatarDone(me, "アイコンを消しました"))
   }
 
@@ -54,8 +60,9 @@ def removeAvatar(): Unit =
         <div class="row avatar-row">
           <Avatar :user="Store.meBrief.v" :size="64" />
           <label class="btn">画像を選ぶ<input type="file" accept="image/png,image/jpeg,image/gif,image/webp" class="hidden-file" @change="pickAvatar(event)"></label>
-          <button v-if="uploaded" type="button" class="ghost" @click="removeAvatar()">消す</button>
+          <button v-if="uploaded.v || synced.v" type="button" class="ghost" @click="removeAvatar()">消す</button>
         </div>
+        <span v-if="synced.v" class="muted small">このアイコンは sruru と連携しています。変えると sruru とほかのサービスのアイコンも変わります。</span>
         <span class="muted small">中央を正方形に切り抜いて保存します。保存しなければ、ログインの仕組み（IdP）の画像を使います。</span>
       </div>
       <form @submit.prevent="save(s)">

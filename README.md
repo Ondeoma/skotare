@@ -33,7 +33,7 @@ Scala 3（http4s・doobie・PostgreSQL）、画面は Scala.js + [Scalactive](ht
     ほかの拠点では正常な監視先の半分以上（3件以上）にその拠点だけが届かない → **異常の疑い**。どちらもその拠点の結果は判定に数えず、
     拠点の異常として知らせる（監視先の停止とは知らせない）。健全な拠点がなければ、監視先の状態は変えずに保留する
   - 画面: 拠点ごとの健全性と理由、監視ごとに拠点ごとの状態（判定に数えているか）、一部の拠点からだけ届かない監視
-- **アイコン**: 設定で画像を登録できる（正方形に切り取って縮める）。登録しない人は IdP のアイコンか名前の1文字目
+- **アイコン**: 設定で画像を登録できる（正方形に切り取って縮める）。登録しない人は IdP のアイコンか名前の1文字目。sruru の管理画面でアイコンの連携を有効にしたときは、変えたアイコンを skotare には保存せず sruru に送り、表示も sruru のアイコンにする（連携をやめると保存したアイコンに戻る）
 - **API・AI**: REST API（API トークン. 参照のみ・読み書き）、MCP（`get_status`・`list_monitors`・`get_monitor`・`test_monitor`・`create_monitor`・
   `update_monitor`・`pause_monitor`・`resume_monitor`・`check_now`・`delete_monitor`・`list_incidents`・`list_status_pages`・`call_api` など）
 - **エージェント専用アカウント**: 管理者（`ADMIN_GROUPS` の所属者）が「設定 → エージェント」で、skakapo などの AI エージェントが MCP で使う、
