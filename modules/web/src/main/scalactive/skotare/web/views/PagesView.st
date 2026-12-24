@@ -79,7 +79,7 @@ def empty(s: State) = s.list.mapC(_.isEmpty)
         <div class="items">
           <div v-for="im in chosen(e)" class="row item">
             <span class="grow small">{{ im._2.name }}</span>
-            <input type="text" class="name" :value="im._1.displayName.mkString" placeholder="ページでの名前（任意）" @change="rename(e, im._1.monitorId, Dom.value(event))">
+            <input type="text" class="name" :value="im._1.displayName.mkString" placeholder="ページでの名前（任意）" @change="rename(e, im._1.monitorId, event.value)">
             <button type="button" class="small ghost" title="上へ" @click="move(e, im._1.monitorId, -1)">↑</button>
             <button type="button" class="small ghost" title="下へ" @click="move(e, im._1.monitorId, 1)">↓</button>
             <button type="button" class="small ghost" title="外す" @click="toggle(e, im._1.monitorId)">×</button>

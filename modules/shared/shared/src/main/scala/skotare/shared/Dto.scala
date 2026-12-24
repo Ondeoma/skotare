@@ -541,13 +541,8 @@ object TokenScope {
   def label(s: String): String = if (s == Write) "読み書き" else "参照のみ"
 }
 
-final case class ApiTokenDto(id: UUID,
-                             name: String,
-                             prefix: String,
-                             scope: String,
-                             createdAt: String,
-                             expiresAt: Option[String],
-                             lastUsedAt: Option[String]) derives Encoder.AsObject, Decoder
+/** 個人の API トークン（sbirds-lib）. */
+type ApiTokenDto = sbirds.shared.ApiTokenDto
 
 final case class ApiTokenReq(name: String, scope: String, expiresInDays: Option[Int]) derives Encoder.AsObject, Decoder
 

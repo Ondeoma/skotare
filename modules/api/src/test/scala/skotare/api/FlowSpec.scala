@@ -979,7 +979,7 @@ class FlowSpec extends munit.CatsEffectSuite {
         admin,
         Method.POST,
         s"/api/admin/agents/${a.id}/keys",
-        Some(sbirds.shared.CreateAgentKeyReq("大阪", Some(30)).asJson)
+        Some(sbirds.shared.CreateAgentKeyReq("予備の環境", Some(30)).asJson)
       )
         .flatMap(json[sbirds.shared.CreatedAgentKeyDto])
       _ = assert(k.key.startsWith("skotare_") && k.info.expiresAt.isDefined)

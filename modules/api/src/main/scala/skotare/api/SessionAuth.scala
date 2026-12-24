@@ -1,7 +1,6 @@
 package skotare.api
 
 import cats.effect.*
-import cats.syntax.all.*
 import org.http4s.*
 import sbirds.auth.{McpAccessTokens, McpGrant}
 import sbirds.http.{SessionAuthBase, SessionCookie}
