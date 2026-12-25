@@ -69,7 +69,7 @@ def past(p: PublicStatusDto): List[PublicIncident] = p.incidents.filter(_.resolv
 .sp-head { display: flex; align-items: center; gap: .8rem; margin-bottom: 1rem; }
 .sp-head h1 { margin: 0; font-size: 1.5rem; }
 .sp-head p { margin: .1rem 0 0; }
-.banner { border-radius: 10px; padding: 1rem 1.2rem; font-weight: 700; font-size: 1.1rem; color: #fff; margin-bottom: 1rem; background: var(--muted); }
+.banner { border-radius: 10px; padding: 1rem 1.2rem; font-weight: 700; font-size: 1.1rem; color: var(--on-accent); margin-bottom: 1rem; background: var(--muted); }
 .banner-up { background: var(--up); }
 .banner-partial { background: var(--warn); }
 .banner-down { background: var(--down); }
