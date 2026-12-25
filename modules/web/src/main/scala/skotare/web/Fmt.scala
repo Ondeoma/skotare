@@ -3,7 +3,7 @@ package skotare.web
 /** 表示の書式. */
 object Fmt {
   // 日時（ISO 8601 の文字列）の表示は共通（sbirds-lib）
-  export sbirds.web.IsoDates.{ago, dateTime, span, time}
+  export sbirds.web.IsoDates.{ago, at, dateTime, span, time}
 
   /** 応答時間（ミリ秒. なければ —）. */
   def ms(v: Option[Int]): String = v.fold("—")(x => s"${x}ms")
