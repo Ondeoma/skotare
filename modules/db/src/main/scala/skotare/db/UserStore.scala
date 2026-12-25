@@ -6,6 +6,7 @@ import cats.syntax.all.*
 import doobie.*
 import doobie.implicits.*
 import doobie.postgres.implicits.*
+import sbirds.auth.IdpProfile
 import sbirds.shared.AgentAccounts
 import skotare.shared.*
 
@@ -208,6 +209,9 @@ final class UserStore(xa: Transactor[IO]) extends SessionTxStore(xa)
 
   /** IdP で戻す. IdP で止めた印だけを外す（管理者が付けた disabled は変えない）. */
   def idpRestore(sub: String): IO[Unit] = tx(idp.restore(sub)).void
+
+  /** IdP で値が変わった: 名前・メールアドレス・アイコンの URL を合わせる（無い値は今のまま. 知らない sub は何もしない）. */
+  def updateFromIdp(sub: String, p: IdpProfile): IO[Unit] = tx(idp.update(sub, p)).void
 
   /** IdP との照らし合わせの対象（利用者の sub. 止めた人も含む. 開発用のログインの人は除く）. */
   def oidcSubs: IO[List[String]] = tx(idp.subs(List(IdpRevokeSql.DevPrefix, AgentAccounts.Prefix)))
