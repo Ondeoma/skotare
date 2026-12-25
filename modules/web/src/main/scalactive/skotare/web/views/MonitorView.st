@@ -142,6 +142,6 @@ def chart(s: State) = s.d.mapC { od =>
 .kpi { display: flex; flex-direction: column; gap: .15rem; padding: .7rem 1rem; }
 .kpi b { font-size: 1.3rem; }
 .downmsg { border-color: var(--down); }
-tr.excluded td { opacity: .55; }
+tr.excluded td { opacity: .8; }
 @media (max-width: 720px) { .kpis { grid-template-columns: repeat(2, 1fr); } }
 </style>
